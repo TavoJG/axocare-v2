@@ -1,0 +1,18 @@
+---
+repos:
+  # General file checks
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v4.5.0
+    hooks:
+      - id: end-of-file-fixer
+        name: Fix End of Files
+        description: Ensures that a file is either empty, or ends with one newline
+
+  - repo: https://github.com/igorshubovych/markdownlint-cli
+    rev: v0.45.0
+    hooks:
+      - id: markdownlint
+        args:
+          - --config
+          - .markdownlint.json
+        exclude: '(^docs_convertidos/|_anydoc\.md$|\.anydoc\.md$|/anydoc-.*\.md$)'
