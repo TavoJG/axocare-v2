@@ -1,0 +1,54 @@
+schema_version: 1
+batch_id: 44444444-4444-4444-8444-444444444444
+device_id: aquarium-1
+mode: live
+sent_at: '2026-12-18T18:00:30Z'
+health:
+  clock_synchronized: true
+  storage_writable: true
+  water_age_s: 10
+  ambient_age_s: 10
+  power_age_s: 5
+  queue_bytes: 2048
+  queue_count: 2
+  lost_samples: 0
+sensor_samples:
+  - sample_id: 22222222-2222-4222-8222-222222222222
+    boot_id: 11111111-1111-4111-8111-111111111111
+    sequence: 100
+    observed_at: '2026-12-18T18:00:20Z'
+    uptime_ms: 100000
+    calibration_version: uncalibrated-v1
+    water_raw_c:
+      value: 18.75
+      quality: ok
+    water_temperature_c:
+      value: 18.75
+      quality: ok
+    room_temperature_c:
+      value: 24.5
+      quality: ok
+    room_humidity_percent:
+      value: 52
+      quality: ok
+    room_pressure_hpa:
+      value: 1012.3
+      quality: ok
+power_samples:
+  - sample_id: 33333333-3333-4333-8333-333333333333
+    boot_id: 11111111-1111-4111-8111-111111111111
+    sequence: 101
+    observed_at: '2026-12-18T18:00:25Z'
+    uptime_ms: 105000
+    power_w:
+      value: 75
+      quality: ok
+    current_a:
+      value: 0.7
+      quality: ok
+    voltage_v:
+      value: 120
+      quality: ok
+    energy_total_wh:
+      value: 1234.5
+      quality: ok

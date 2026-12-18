@@ -1,0 +1,851 @@
+openapi: 3.0.3
+info:
+  title: Axocare V2 API
+  version: 1.0.0
+  description: |
+    Design contract, not an implemented service. Public measurement reads and
+    anonymous camera viewing share the VPS origin. Device operations require
+    an opaque bearer credential. Internal health is loopback-only.
+    See docs/data-model.md, docs/alerts.md and docs/camera.md for cross-field,
+    temporal, retention, persistence and resource constraints.
+servers:
+  - url: https://axocare.jigo.dev
+    description: VPS behind nginx; Cloudflare DNS-only
+security: []
+tags:
+  - name: Measurements
+  - name: Ingestion
+  - name: Camera
+  - name: Internal
+paths:
+  /api/v1/current:
+    get:
+      operationId: getCurrent
+      tags: [Measurements]
+      summary: Read latest valid values and explicit freshness
+      servers:
+        - url: https://axocare.jigo.dev
+        - url: http://127.0.0.1:8080
+          description: Pi diagnostic API through local access or SSH forwarding
+      description: |
+        Anonymous reads. Never label the last good reading as newly observed.
+        If no valid reading exists, value and observation time are null.
+        Pi responses use its local store; VPS responses use its own store.
+      responses:
+        '200':
+          description: Current values, including unavailable and stale states
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Current'
+        '429':
+          $ref: '#/components/responses/Throttled'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/history:
+    get:
+      operationId: getHistory
+      tags: [Measurements]
+      summary: Read bounded raw or aggregated metric history
+      servers:
+        - url: https://axocare.jigo.dev
+        - url: http://127.0.0.1:8080
+          description: Pi supports only its retained raw data
+      description: |
+        Interval is [from,to). Maximum 2000 points, no unbounded exports.
+        Explicit span limits: raw 2h, 1m 1d, 15m 14d, 1h 83d, 1d 365d.
+        Raw retention is 30d and VPS minute summaries are retained for 365d.
+        Auto chooses the finest available fitting resolution. A Pi request for
+        a resolution requiring absent summaries returns 422.
+      parameters:
+        - name: metric
+          in: query
+          required: true
+          schema:
+            $ref: '#/components/schemas/MetricName'
+        - name: from
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+        - name: resolution
+          in: query
+          schema:
+            type: string
+            enum: [auto, raw, 1m, 15m, 1h, 1d]
+            default: auto
+      responses:
+        '200':
+          description: Ordered UTC points and explicit coverage
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/History'
+        '422':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Throttled'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/incidents:
+    get:
+      operationId: listPublicIncidents
+      tags: [Measurements]
+      summary: Read sanitized incident history
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        '200':
+          description: Most recently updated incidents first
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 100
+                items:
+                  $ref: '#/components/schemas/PublicIncident'
+        '429':
+          $ref: '#/components/responses/Throttled'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/device/telemetry:
+    post:
+      operationId: ingestTelemetry
+      tags: [Ingestion]
+      summary: Durably accept an immutable authenticated batch
+      security:
+        - DeviceToken: []
+      x-max-body-bytes: 262144
+      description: |
+        Maximum 500 total records across both arrays and 256 KiB JSON.
+        Content-Encoding compression is unsupported. All-or-nothing commit.
+        Bind device_id to the authenticated token. Reuse identical batch_id
+        and canonical content on retry. Equal existing sample IDs are successful
+        duplicates; differing content for an existing ID is 409. A live report
+        older than 60s, over 5s in the future, or clock-unsynchronized cannot
+        advance live observation state. Replay never advances live state.
+        Records older than 30d return 422 retention_expired, not a false ACK.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TelemetryBatch'
+      responses:
+        '200':
+          description: Returned only after commit; duplicate acceptance is also 200
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatchAck'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Throttled'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/camera/status:
+    get:
+      operationId: getCameraStatus
+      tags: [Camera]
+      summary: Read public camera availability without starting capture
+      responses:
+        '200':
+          description: No camera session or capture is created by this request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CameraStatus'
+        '429':
+          $ref: '#/components/responses/Throttled'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/camera/session:
+    post:
+      operationId: startViewing
+      tags: [Camera]
+      summary: Start anonymous bounded viewing by explicit visitor action
+      description: |
+        No user login. Require same-origin browser initiation and per-IP/global
+        admission limits. Return an unguessable HttpOnly Secure SameSite=Strict
+        camera_view cookie scoped to /api/v1/camera. Never put it in URLs.
+        At most five active sessions. An existing valid cookie returns its
+        session without extending the original five-minute hard deadline.
+      responses:
+        '200':
+          description: Admitted session, capture may still be starting
+          headers:
+            Set-Cookie:
+              description: camera_view capability with Secure, HttpOnly and SameSite=Strict
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ViewingSession'
+        '403':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Throttled'
+        '503':
+          $ref: '#/components/responses/Error'
+        default:
+          $ref: '#/components/responses/Error'
+    patch:
+      operationId: renewViewingLease
+      tags: [Camera]
+      summary: Renew a live viewer lease within its original hard deadline
+      security:
+        - CameraView: []
+      description: |
+        Renew every 15s only while the video is visibly playing. Lease duration
+        is 30s and cannot extend the original five-minute session lifetime.
+        No automatic infinite renewal or background-tab refresh.
+      responses:
+        '200':
+          description: Renewed lease with unchanged hard expiry
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ViewingSession'
+        '401':
+          $ref: '#/components/responses/Error'
+        '410':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Throttled'
+        default:
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: stopViewing
+      tags: [Camera]
+      summary: Release the current viewer session
+      security:
+        - CameraView: []
+      responses:
+        '204':
+          description: Session released or already absent; clear the capability cookie
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/camera/live/index.m3u8:
+    get:
+      operationId: getLivePlaylist
+      tags: [Camera]
+      summary: Read the shared HLS playlist with a valid viewing capability
+      security:
+        - CameraView: []
+      responses:
+        '200':
+          description: Live playlist; private no-store caching policy
+          content:
+            application/vnd.apple.mpegurl:
+              schema:
+                type: string
+        '401':
+          $ref: '#/components/responses/Error'
+        '410':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Throttled'
+        '503':
+          $ref: '#/components/responses/Starting'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/camera/live/{segment}:
+    get:
+      operationId: getLiveSegment
+      tags: [Camera]
+      summary: Read a bounded current-generation MPEG-TS segment
+      security:
+        - CameraView: []
+      parameters:
+        - name: segment
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[0-9a-f]{32}-[0-9]+\.ts$'
+            maxLength: 64
+      responses:
+        '200':
+          description: One current live segment, at most 1 MiB
+          content:
+            video/mp2t:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '410':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Throttled'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/device/camera/demand:
+    get:
+      operationId: getCameraDemand
+      tags: [Camera]
+      summary: Read short-lived capture demand from the VPS
+      security:
+        - DeviceToken: []
+      description: |
+        Camera agent polls every 5s, independently of measurement reporting.
+        Demand expires within 15s without renewal. Generation UUID changes on
+        a new capture run. No public client can call this device operation.
+      responses:
+        '200':
+          description: Current capture demand
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CameraDemand'
+        '401':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Throttled'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/v1/device/camera/streams/{generation}:
+    put:
+      operationId: uploadCameraStream
+      tags: [Camera]
+      summary: Upload one shared H.264 elementary stream for current demand
+      security:
+        - DeviceToken: []
+      parameters:
+        - name: generation
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      description: |
+        Streaming request body, no JSON or multipart archive. Disable request
+        buffering for this route only. One active upload, 100 MiB maximum,
+        10-minute maximum lifetime, and 5s idle-read timeout. Demand expiry or
+        byte budget exhaustion cancels the stream; the camera agent must stop
+        its capture child. VPS remuxes to bounded HLS without transcoding.
+      requestBody:
+        required: true
+        content:
+          video/h264:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '204':
+          description: Upload finished; not a promise of archived media
+        '401':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Throttled'
+        default:
+          $ref: '#/components/responses/Error'
+  /internal/health:
+    get:
+      operationId: getInternalHealth
+      tags: [Internal]
+      summary: Read loopback-only process and storage health
+      servers:
+        - url: http://127.0.0.1:8080
+          description: Host-local Pi or VPS API; nginx must not publish this route
+      responses:
+        '200':
+          description: Process reachable; component status can still be degraded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InternalHealth'
+        '503':
+          $ref: '#/components/responses/Error'
+components:
+  securitySchemes:
+    DeviceToken:
+      type: http
+      scheme: bearer
+      bearerFormat: Opaque device token
+    CameraView:
+      type: apiKey
+      in: cookie
+      name: camera_view
+      description: Anonymous short-lived viewing capability, not a user login
+  responses:
+    Error:
+      description: Stable error code and sanitized detail; no secrets or internal exceptions
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+    Throttled:
+      description: Request rejected by a per-client, per-device or global budget
+      headers:
+        Retry-After:
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+    Starting:
+      description: Valid session but live media is not ready or is temporarily unavailable
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+            minimum: 1
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+  schemas:
+    ApiError:
+      type: object
+      additionalProperties: false
+      required: [code, message, request_id]
+      properties:
+        code:
+          type: string
+          maxLength: 64
+          example: retention_expired
+        message:
+          type: string
+          maxLength: 256
+        request_id:
+          type: string
+          format: uuid
+        rejected_sample_ids:
+          type: array
+          maxItems: 500
+          uniqueItems: true
+          description: Identifies invalid or retention-expired records for explicit quarantine/retirement
+          items:
+            type: string
+            format: uuid
+    MetricName:
+      type: string
+      enum:
+        - water_temperature_c
+        - room_temperature_c
+        - room_humidity_percent
+        - room_pressure_hpa
+        - power_w
+        - current_a
+        - voltage_v
+        - energy_delta_wh
+    MetricReading:
+      type: object
+      additionalProperties: false
+      required: [value, quality]
+      description: Non-ok quality requires null value; finite numbers only
+      oneOf:
+        - properties:
+            value:
+              type: number
+              nullable: false
+            quality:
+              type: string
+              enum: [ok]
+        - properties:
+            value:
+              type: number
+              nullable: true
+              enum: [null]
+            quality:
+              type: string
+              enum: [error, unavailable]
+      properties:
+        value:
+          type: number
+          format: double
+          nullable: true
+        quality:
+          type: string
+          enum: [ok, error, unavailable]
+    SensorSample:
+      type: object
+      additionalProperties: false
+      required:
+        - sample_id
+        - boot_id
+        - sequence
+        - observed_at
+        - uptime_ms
+        - calibration_version
+        - water_raw_c
+        - water_temperature_c
+        - room_temperature_c
+        - room_humidity_percent
+        - room_pressure_hpa
+      properties:
+        sample_id:
+          type: string
+          format: uuid
+        boot_id:
+          type: string
+          format: uuid
+        sequence:
+          type: integer
+          format: int64
+          minimum: 0
+        observed_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: Null before trusted clock synchronization
+        uptime_ms:
+          type: integer
+          format: int64
+          minimum: 0
+        calibration_version:
+          type: string
+          maxLength: 64
+          example: uncalibrated-v1
+        water_raw_c:
+          $ref: '#/components/schemas/MetricReading'
+        water_temperature_c:
+          $ref: '#/components/schemas/MetricReading'
+        room_temperature_c:
+          $ref: '#/components/schemas/MetricReading'
+        room_humidity_percent:
+          $ref: '#/components/schemas/MetricReading'
+        room_pressure_hpa:
+          $ref: '#/components/schemas/MetricReading'
+    PowerSample:
+      type: object
+      additionalProperties: false
+      required: [sample_id, boot_id, sequence, observed_at, uptime_ms, power_w, current_a, voltage_v, energy_total_wh]
+      properties:
+        sample_id:
+          type: string
+          format: uuid
+        boot_id:
+          type: string
+          format: uuid
+        sequence:
+          type: integer
+          format: int64
+          minimum: 0
+        observed_at:
+          type: string
+          format: date-time
+          nullable: true
+        uptime_ms:
+          type: integer
+          format: int64
+          minimum: 0
+        power_w:
+          $ref: '#/components/schemas/MetricReading'
+        current_a:
+          $ref: '#/components/schemas/MetricReading'
+        voltage_v:
+          $ref: '#/components/schemas/MetricReading'
+        energy_total_wh:
+          $ref: '#/components/schemas/MetricReading'
+    DeviceHealth:
+      type: object
+      additionalProperties: false
+      required: [clock_synchronized, storage_writable, water_age_s, ambient_age_s, power_age_s, queue_bytes, queue_count, lost_samples]
+      properties:
+        clock_synchronized:
+          type: boolean
+        storage_writable:
+          type: boolean
+        water_age_s:
+          type: number
+          minimum: 0
+          nullable: true
+        ambient_age_s:
+          type: number
+          minimum: 0
+          nullable: true
+        power_age_s:
+          type: number
+          minimum: 0
+          nullable: true
+        queue_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        queue_count:
+          type: integer
+          format: int64
+          minimum: 0
+        lost_samples:
+          type: integer
+          format: int64
+          minimum: 0
+    TelemetryBatch:
+      type: object
+      additionalProperties: false
+      required: [schema_version, batch_id, device_id, mode, sent_at, health, sensor_samples, power_samples]
+      properties:
+        schema_version:
+          type: integer
+          enum: [1]
+        batch_id:
+          type: string
+          format: uuid
+        device_id:
+          type: string
+          pattern: '^[a-z][a-z0-9-]{0,63}$'
+          example: aquarium-1
+        mode:
+          type: string
+          enum: [live, replay]
+        sent_at:
+          type: string
+          format: date-time
+          nullable: true
+        health:
+          $ref: '#/components/schemas/DeviceHealth'
+        sensor_samples:
+          type: array
+          maxItems: 500
+          items:
+            $ref: '#/components/schemas/SensorSample'
+        power_samples:
+          type: array
+          maxItems: 500
+          items:
+            $ref: '#/components/schemas/PowerSample'
+    BatchAck:
+      type: object
+      additionalProperties: false
+      required: [batch_id, accepted_sample_ids, duplicate_count, live_accepted, server_time]
+      properties:
+        batch_id:
+          type: string
+          format: uuid
+        accepted_sample_ids:
+          type: array
+          maxItems: 500
+          uniqueItems: true
+          items:
+            type: string
+            format: uuid
+        duplicate_count:
+          type: integer
+          minimum: 0
+          maximum: 500
+        live_accepted:
+          type: boolean
+        server_time:
+          type: string
+          format: date-time
+    PublicValue:
+      type: object
+      additionalProperties: false
+      required: [value, observed_at, age_s, status]
+      properties:
+        value:
+          type: number
+          nullable: true
+        observed_at:
+          type: string
+          format: date-time
+          nullable: true
+        age_s:
+          type: number
+          minimum: 0
+          nullable: true
+        status:
+          type: string
+          enum: [ok, stale, unavailable]
+    Current:
+      type: object
+      additionalProperties: false
+      required: [server_time, installation_status, water_temperature_c, room_temperature_c, room_humidity_percent, room_pressure_hpa, power_w, current_a, voltage_v, energy_total_wh, chiller_activity]
+      properties:
+        server_time:
+          type: string
+          format: date-time
+        installation_status:
+          type: string
+          enum: [ok, degraded, offline, starting]
+        water_temperature_c:
+          $ref: '#/components/schemas/PublicValue'
+        room_temperature_c:
+          $ref: '#/components/schemas/PublicValue'
+        room_humidity_percent:
+          $ref: '#/components/schemas/PublicValue'
+        room_pressure_hpa:
+          $ref: '#/components/schemas/PublicValue'
+        power_w:
+          $ref: '#/components/schemas/PublicValue'
+        current_a:
+          $ref: '#/components/schemas/PublicValue'
+        voltage_v:
+          $ref: '#/components/schemas/PublicValue'
+        energy_total_wh:
+          $ref: '#/components/schemas/PublicValue'
+        chiller_activity:
+          type: string
+          enum: [active, idle, unknown]
+          description: Unknown until a power baseline is commissioned; not a cooling guarantee
+    History:
+      type: object
+      additionalProperties: false
+      required: [metric, resolution, from, to, points]
+      properties:
+        metric:
+          $ref: '#/components/schemas/MetricName'
+        resolution:
+          type: string
+          enum: [raw, 1m, 15m, 1h, 1d]
+        from:
+          type: string
+          format: date-time
+        to:
+          type: string
+          format: date-time
+        points:
+          type: array
+          maxItems: 2000
+          items:
+            $ref: '#/components/schemas/HistoryPoint'
+    HistoryPoint:
+      type: object
+      additionalProperties: false
+      required: [time, value, min, max, count, coverage]
+      properties:
+        time:
+          type: string
+          format: date-time
+        value:
+          type: number
+          nullable: true
+          description: Raw value, weighted average, or summed energy delta as appropriate
+        min:
+          type: number
+          nullable: true
+        max:
+          type: number
+          nullable: true
+        count:
+          type: integer
+          minimum: 0
+        coverage:
+          type: number
+          minimum: 0
+          maximum: 1
+    PublicIncident:
+      type: object
+      additionalProperties: false
+      required: [id, rule, state, priority, opened_at, resolved_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        rule:
+          type: string
+          enum: [temperature_high, temperature_low, installation_silent, water_unavailable, shelly_unavailable, ambient_unavailable, storage_failure, storage_pressure, clock_unavailable]
+        state:
+          type: string
+          enum: [firing, resolved]
+        priority:
+          type: string
+          enum: [normal, high]
+        opened_at:
+          type: string
+          format: date-time
+        resolved_at:
+          type: string
+          format: date-time
+          nullable: true
+    CameraStatus:
+      type: object
+      additionalProperties: false
+      required: [state, viewers, last_received_at]
+      properties:
+        state:
+          type: string
+          enum: [idle, starting, live, unavailable, budget_exhausted]
+        viewers:
+          type: integer
+          minimum: 0
+          maximum: 5
+        last_received_at:
+          type: string
+          format: date-time
+          nullable: true
+    ViewingSession:
+      type: object
+      additionalProperties: false
+      required: [session_id, lease_expires_at, hard_expires_at, playlist_url]
+      properties:
+        session_id:
+          type: string
+          format: uuid
+        lease_expires_at:
+          type: string
+          format: date-time
+        hard_expires_at:
+          type: string
+          format: date-time
+        playlist_url:
+          type: string
+          enum: [/api/v1/camera/live/index.m3u8]
+    CameraDemand:
+      type: object
+      additionalProperties: false
+      required: [active, generation, expires_at, server_time]
+      properties:
+        active:
+          type: boolean
+        generation:
+          type: string
+          format: uuid
+          nullable: true
+        expires_at:
+          type: string
+          format: date-time
+        server_time:
+          type: string
+          format: date-time
+    InternalHealth:
+      type: object
+      additionalProperties: false
+      required: [role, state, storage_writable, last_completed_cycle_at]
+      properties:
+        role:
+          type: string
+          enum: [pi, vps]
+        state:
+          type: string
+          enum: [ok, degraded, starting]
+        storage_writable:
+          type: boolean
+        last_completed_cycle_at:
+          type: string
+          format: date-time
+          nullable: true
