@@ -36,7 +36,11 @@ changes must update the OpenAPI contract and acceptance criteria together.
 
 ## Logical tables
 
-These are table requirements, not executable migration scripts.
+These are logical table requirements. The Pi implementation combines sensor and
+power records in indexed `samples`/`metrics` tables and uses `outbound`/`batches`
+for the logical outbound tables. `metadata` holds installation binding, queue
+counters, loss totals, and the energy epoch; `loss_ranges` preserves pruning
+evidence. The VPS table implementation remains pending.
 
 | Store | Table | Key and contents |
 | --- | --- | --- |
@@ -159,7 +163,9 @@ For VPS current values, mark water, ambient, and power values stale after sixty
 seconds without a valid observation. This accommodates thirty-second report
 batching; do not reuse the Pi's fifteen-second local Shelly timeout as the VPS
 display threshold. On the Pi, water/ambient become stale after twenty seconds
-and power after fifteen seconds. Fresh reports carrying invalid samples or an
+and power after fifteen seconds. The locally sampled minute energy counter uses
+120 seconds; unscheduled counter reads do not invalidate its last real attempt.
+Fresh reports carrying invalid samples or an
 unhealthy acquisition age must not falsely restore an old reading to `ok`.
 
 Publish only allowlisted numeric metrics, observation time/age, quality, coverage,

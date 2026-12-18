@@ -1,7 +1,9 @@
 # Deployment, Recovery, and Commissioning Design
 
-Status: Implementation plan, not executable deployment configuration. Do not
-provision, install, format media, change DNS, or connect wiring during this session.
+Status: Architecture/operations design. Local Pi configuration, systemd, and build
+templates now exist; see the [Pi service guide](pi-module.md). Hardware gates and
+all remote deployment remain pending. No installation, wiring, DNS, or cloud
+provisioning has been performed.
 
 ## Runtime inventory
 
@@ -34,6 +36,9 @@ listens on loopback; nginx is the public HTTP boundary. Avoid Docker, Redis,
 PostgreSQL, an MQTT broker, or build toolchains in the Pi runtime.
 
 ## Hardware connection plan
+
+Follow the [sensor wiring and verification guide](sensor-wiring.md) for pin tables,
+pull-up placement, interface activation, and nonfatal ambient-sensor failures.
 
 - Water: pin the configured DS18B20 ID, not the first randomly detected sensor.
   Proposed standard 3.3 V, non-parasitic wiring is physical pin 1 to VDD, physical

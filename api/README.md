@@ -3,7 +3,10 @@
 [openapi.yaml](openapi.yaml) is an OpenAPI 3.0.3 design contract. It defines thirteen
 operations across eleven paths, including public/local reads, authenticated
 telemetry and camera device operations, anonymous viewing sessions, HLS media,
-and loopback-only health. No endpoints have been implemented.
+and loopback-only health. The Pi implements current/raw-history reads and local
+health. VPS operations remain planned; the Pi implements only their telemetry
+client. Local freshness and minute energy-counter behavior are explicit in the
+contract.
 
 The document is validated with `openapi-spec-validator`. The sample telemetry
 request and acknowledgement in [examples](examples/) are checked against their

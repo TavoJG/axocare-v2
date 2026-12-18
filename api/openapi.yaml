@@ -3,7 +3,7 @@ info:
   title: Axocare V2 API
   version: 1.0.0
   description: |
-    Design contract, not an implemented service. Public measurement reads and
+    Shared contract for Pi diagnostics and planned VPS operations. Public reads and
     anonymous camera viewing share the VPS origin. Device operations require
     an opaque bearer credential. Internal health is loopback-only.
     See docs/data-model.md, docs/alerts.md and docs/camera.md for cross-field,
@@ -31,6 +31,14 @@ paths:
         Anonymous reads. Never label the last good reading as newly observed.
         If no valid reading exists, value and observation time are null.
         Pi responses use its local store; VPS responses use its own store.
+        On Pi, water/ambient values are stale after 20s and instantaneous power
+        after 15s. Energy counters are sampled every minute and stale after 120s.
+        A failed latest attempt makes a previous good value stale immediately.
+        Values from earlier process boots are stale until newly observed.
+        Missing trusted UTC makes observation age null and status stale.
+        Pi starts with installation_status=starting until acquisition completes;
+        invalid/stale metrics, uncertain clock, upload suspension, storage pressure,
+        or unwritable storage make it degraded. Chiller activity remains unknown.
       responses:
         '200':
           description: Current values, including unavailable and stale states
@@ -56,7 +64,14 @@ paths:
         Explicit span limits: raw 2h, 1m 1d, 15m 14d, 1h 83d, 1d 365d.
         Raw retention is 30d and VPS minute summaries are retained for 365d.
         Auto chooses the finest available fitting resolution. A Pi request for
-        a resolution requiring absent summaries returns 422.
+        a resolution requiring absent summaries returns 422. Pi auto supports raw
+        only within its raw bounds. Pi raw points represent individual attempts:
+        invalid values are null with count=0 and coverage=0; valid values have
+        count=1 and coverage=1. Energy delta points require two valid counters
+        from the same epoch and a gap no longer than 90s; larger intervals are
+        not distributed across time. Unscheduled energy reads produce no local energy
+        history point and do not invalidate the last attempted energy reading.
+        Unknown-UTC samples are excluded.
       parameters:
         - name: metric
           in: query
@@ -374,6 +389,11 @@ paths:
       operationId: getInternalHealth
       tags: [Internal]
       summary: Read loopback-only process and storage health
+      description: |
+        A running degraded Pi returns 200 with state=degraded. Database open or
+        migration failure prevents startup. Read endpoints return 503 when storage
+        cannot be queried. Internal health remains available during runtime write
+        failures. Non-loopback callers receive 403 even with LAN binding enabled.
       servers:
         - url: http://127.0.0.1:8080
           description: Host-local Pi or VPS API; nginx must not publish this route
@@ -384,6 +404,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/InternalHealth'
+        '403':
+          $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
 components:
