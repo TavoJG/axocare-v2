@@ -1,0 +1,23 @@
+manifest_version: 1
+runtime:
+  go: 1.27.3
+  goos: linux
+  goarch: arm
+  goarm: '6'
+  cgo_enabled: true
+  sqlite_driver: github.com/mattn/go-sqlite3@v1.14.32
+  yaml: gopkg.in/yaml.v3@v3.0.1
+  c_flags: -march=armv6 -mfpu=vfp -mfloat-abi=hard
+commissioning:
+  status: pending-real-pi
+  os_family: Raspberry Pi OS Lite 32-bit
+  os_image_url: null
+  os_image_sha256: null
+  cross_compiler_version: null
+  cross_compiler_sha256: null
+  sysroot_sha256: null
+  sqlite_smoke_result: pending
+  sensor_acceptance: pending
+  soak_24h: pending
+# Populate immutable OS/toolchain identities from the actual verified artifacts.
+# Null commissioning fields block a production release; do not invent hashes.

@@ -1,0 +1,22 @@
+version: 1
+device_id: aquarium-1
+database: /var/lib/axocare/pi.db
+listen: 127.0.0.1:8080
+allow_lan: false
+# Replace with the exact identity observed during commissioning.
+water_id: 28-000000000001
+w1_root: /sys/bus/w1/devices
+i2c_bus: /dev/i2c-1
+aht_address: 0x38
+bmp_address: 0x77
+shelly_url: http://192.0.2.50
+upload_url: https://axocare.example.com/api/v1/device/telemetry
+token_file: /etc/axocare/device.token
+sensor_interval: 10s
+power_interval: 5s
+energy_interval: 1m
+upload_interval: 30s
+retention: 720h
+queue_bytes: 2147483648
+database_bytes: 8589934592
+reserve_bytes: 2147483648

@@ -34,7 +34,7 @@ engineering defaults are documented. Physical commissioning is not yet complete.
 | Camera | OV5647 5 MP; public on-demand video, 640 x 480 at 5 fps, five-minute sessions, five concurrent viewers |
 | AI and old history | No AI features and no import from the previous project |
 | Calibration | Deferred; zero correction until separately validated |
-| Session scope | Documentation and design only; no application or deployment implementation |
+| Implementation status | Local Pi service and deployment templates implemented; hardware acceptance and remote services pending |
 
 ## Commissioning inputs
 

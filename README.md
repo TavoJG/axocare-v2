@@ -34,15 +34,27 @@ control relays or the chiller.
 - [Alert state machine](docs/alerts.md)
 - [Deployment and recovery](docs/operations.md)
 - [Phased implementation and acceptance](docs/implementation-plan.md)
+- [Pi service implementation and commissioning](docs/pi-module.md)
+- [Sensor wiring and verification](docs/sensor-wiring.md)
 
 The V1 design is specified for phased implementation with explicit hardware
 acceptance gates. Sensor/camera commissioning and ARMv6 build verification remain.
 AI features and import of the previous project's history are out of scope.
-No application code or deployment configuration has been implemented.
+The local Pi monitoring service is implemented, with unit/integration tests and
+systemd/build templates. ARMv6 hardware acceptance remains pending; the VPS,
+dashboard, alerts, and camera agent are not implemented. See the
+[Pi service guide](docs/pi-module.md) for build, configuration, and commissioning.
 
 The REST interface is specified in OpenAPI YAML before endpoint implementation.
 Implementation must include happy-path unit tests and relevant edge cases,
 following `AGENTS.md`.
+
+## Pull request checks
+
+GitHub Actions runs `make check` for every opened, updated, or reopened pull
+request: Go race tests, `go vet`, OpenAPI/example validation, and pre-commit hooks.
+The workflow uses the Go version from `go.mod`, enables CGO for SQLite, and cancels
+superseded runs for the same PR. Hardware commissioning remains separate.
 
 ## License
 

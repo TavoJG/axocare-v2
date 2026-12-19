@@ -1,7 +1,9 @@
 # Implementation and Acceptance Plan
 
-Status: Documentation only. No application code, test code, cron entry, deployment
-configuration, DNS change, or cloud resource is implemented in this session.
+Status: Local Pi acquisition, persistence, diagnostics, and synchronization are
+implemented with tests and deployment templates. Hardware acceptance remains
+pending. Remote ingestion, alerts, dashboard, camera, and backups remain planned.
+See the [Pi service guide](pi-module.md) for the implementation and open gates.
 
 ## Phases
 
@@ -73,7 +75,6 @@ No independent VPS watchdog is part of V1; retain that accepted limitation in
 the operating handover.
 
 Follow the repository pre-commit configuration before any implementation commit.
-For the current documentation phase, validate Markdown/end-of-file formatting and
-the API specification. No application unit tests can run before application code
-exists. This workspace currently has no Git metadata; initialize/version-control
-it as a separate implementation setup step before committing changes.
+Validate Markdown/end-of-file formatting and the API specification, run Go tests
+and vet, and include newly created files when running hooks before their first
+commit. This workspace is already a Git repository.

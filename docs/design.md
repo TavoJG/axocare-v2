@@ -1,7 +1,8 @@
 # Axocare V2 Design
 
-Status: V1 design specified for phased implementation; hardware acceptance remains
-required. No application or deployment has been implemented.
+Status: V1 design specified; the local Pi monitoring service and deployment
+templates are implemented. Hardware acceptance remains required. The VPS,
+dashboard, alerts, and camera agent remain planned; no deployment has occurred.
 
 Updated: 2026-12-18.
 

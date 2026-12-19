@@ -1,0 +1,42 @@
+[Unit]
+Description=Axocare Pi acquisition and synchronization
+After=network.target
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=axocare
+Group=axocare
+SupplementaryGroups=i2c
+ExecStartPre=/usr/local/bin/axocare-pi -config /etc/axocare/pi.yaml -check-config
+ExecStart=/usr/local/bin/axocare-pi -config /etc/axocare/pi.yaml
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=20s
+StateDirectory=axocare
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+CapabilityBoundingSet=
+DevicePolicy=closed
+DeviceAllow=/dev/i2c-1 rw
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryHigh=96M
+MemoryMax=160M
+TasksMax=32
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=axocare-pi
+
+[Install]
+WantedBy=multi-user.target
