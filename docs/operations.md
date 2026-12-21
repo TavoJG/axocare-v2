@@ -1,155 +1,184 @@
-# Deployment, Recovery, and Commissioning Design
+# Pi 4 Deployment and Acceptance
 
-Status: Architecture/operations design. Local Pi configuration, systemd, and build
-templates now exist; see the [Pi service guide](pi-module.md). Hardware gates and
-all remote deployment remain pending. No installation, wiring, DNS, or cloud
-provisioning has been performed.
+Updated: 2026-12-20. The source and templates are implemented; the following are
+operator instructions, not deployment actions already performed.
 
-## Runtime inventory
+## 1. Inventory and build
 
-| Host | Selected/default deployment |
-| --- | --- |
-| Pi Zero W 1.1 | Raspberry Pi OS Lite 32-bit; one Go acquisition/API/uploader process and independently supervised camera agent/capture child |
-| DigitalOcean | Default 1 GiB Basic Regular amd64 Droplet in NYC3, Ubuntu 24.04 LTS; Go remote service, SQLite, nginx, Certbot, FFmpeg remuxing, Tailscale |
-| Pi 4 | Existing DNS and Tailscale subnet routing; no new aquarium process required |
-| Development server | Existing host; weekly consistent DB snapshot transfer and verification through Tailscale; keep four successful copies |
+Use the dedicated Pi 4 Model B, the V1 USB webcam, DS18B20 and AHT20/BMP280
+ambient module. Shelly is deferred in the current installation.
+Record RAM, microSD/storage, free space, PSU/USB power, cooling and actual UPS
+coverage/runtime. Check [sensor wiring](sensor-wiring.md) with power disconnected.
 
-The VPS default is USD 6/month before tax, no provider backups. Region is an
-engineering default and may be changed for account availability. Pin OS image
-checksum and dependency versions in the deployment manifest during implementation.
-For the Pi, use the official compatible 32-bit Lite image; the currently listed
-Trixie image supports all models, but sensor/camera acceptance on the original
-Zero remains mandatory. The Pi is ARMv6; the VPS is amd64.
+Select Raspberry Pi OS Lite 64-bit and record its image URL/checksum in
+build/manifest.yaml. On an off-device build host, provide a matching AArch64 C
+compiler and sysroot; SQLite requires CGO. Record compiler/sysroot identity and
+checksums. The existing ARMv6 script is a legacy reference only.
 
-Use Go `database/sql` with `mattn/go-sqlite3` as the driver target on both hosts.
-This requires CGO and a C compiler for building. Produce Pi artifacts off-device
-using an ARMv6-compatible compiler and Raspberry Pi OS sysroot; do not copy an
-ARMv7-oriented cross-build example unchanged. First implementation gate is a
-real-Zero executable that opens, migrates, writes, and recovers SQLite. If that
-gate fails, resolve the toolchain before implementing endpoint behavior; do not
-silently change hardware or select an unverified pure-Go driver.
+```sh
+AXO_CC=/opt/aarch64/bin/aarch64-linux-gnu-gcc \
+AXO_SYSROOT=/opt/axocare/pi4-sysroot \
+AXO_RELEASE=v0.2.0 \
+./build/pi4-arm64.sh
+```
 
-Run production processes under dedicated non-root service accounts and systemd.
-Allow the acquisition process only the required 1-Wire/I2C devices and its data
-directory. Keep camera capture isolated and lower priority. The remote application
-listens on loopback; nginx is the public HTTP boundary. Avoid Docker, Redis,
-PostgreSQL, an MQTT broker, or build toolchains in the Pi runtime.
+Inspect ELF architecture, loader and library versions. Run the disposable smoke
+check on the actual Pi before installation:
 
-## Hardware connection plan
+```sh
+./axocare-pi -sqlite-smoke /tmp/axocare-new-smoke.db
+```
 
-Follow the [sensor wiring and verification guide](sensor-wiring.md) for pin tables,
-pull-up placement, interface activation, and nonfatal ambient-sensor failures.
+The path must not exist. The test verifies migration, atomic persistence, read,
+close/reopen and SQLite integrity. No sensor or remote service is contacted.
 
-- Water: pin the configured DS18B20 ID, not the first randomly detected sensor.
-  Proposed standard 3.3 V, non-parasitic wiring is physical pin 1 to VDD, physical
-  pin 6 to ground, physical pin 7 / BCM4 to data, and a 4.7 kOhm pull-up between
-  data and 3.3 V. Verify probe wire identity and any existing pull-up from actual
-  module documentation before connecting; wire color is not a specification.
-- Ambient: physical pin 1 / 3.3 V, pin 6 / ground, pin 3 / BCM2 SDA, pin 5 / BCM3
-  SCL. Verify the actual module's supply and logic ratings, pull-ups, AHT20 address
-  0x38, and BMP280 address 0x76 or 0x77 during commissioning; default BMP280 0x77.
-- Camera: OV5647 on CSI with its verified Zero-compatible cable. Do not assume
-  compatibility from the product title alone or use the USB camera code path.
-- Shelly: measure the chiller's AC input only. Match the exact Shelly manual,
-  supply rating, and load nameplate before an appropriately qualified installer
-  connects mains wiring. This document does not invent terminal mappings from
-  the Amazon photo. No relay wiring or control GPIO is part of V1.
-- UPS: inventory whether the Pi Zero, Pi 4/DNS, Wi-Fi AP/router, upstream modem,
-  and chiller are covered, then measure runtime. Do not claim chiller backup from
-  the owner's general confirmation of UPS support.
+## 2. Provision accounts and configuration
 
-## Network, DNS, and certificates
+Create three service accounts: axocare (supplementary i2c), axocare-camera
+(supplementary video), and axocare-ddns. Install the two compiled binaries in
+/usr/local/bin and the corresponding systemd units from deploy/. Review host-wide
+journald limits before installing deploy/journald-axocare.conf.
 
-Create DNS-only A/AAAA records for `axocare.example.com` pointing to the VPS. Publish
-AAAA only when IPv6 routing/firewall behavior is verified. No Cloudflare proxy,
-Tunnel, Stream, or Cloudflare API token is required by the chosen design.
+Create /etc/axocare root-owned, non-writable by service accounts. Install files with
+mode 0640 and their corresponding service group:
 
-Use nginx with Let's Encrypt via Certbot HTTP-01. Permit public TCP 80 for ACME
-and redirect other HTTP to HTTPS; serve public application traffic on TCP 443.
-Test renewal with the CA staging/dry-run facility and reload nginx on successful
-renewal. Keep private health/administration off the public route allowlist. Use
-the actual connection IP, discard untrusted forwarded-IP headers, and never trust
-`CF-Connecting-IP` on direct DNS-only requests.
+- pi.yaml from deploy/pi.example.yaml; replace device/sensor identity and Shelly
+  origin if Shelly is enabled later. Keep shelly_enabled: false and set
+  upload_enabled: false explicitly. No remote receiver/token is needed.
+- camera.yaml from deploy/camera.example.yaml; use the verified USB device path.
+- ddns.json from deploy/ddns.example.json; use the existing A-record ID and zone.
 
-Use Tailscale for VPS SSH/backup administration; limit subnet access to necessary
-home devices rather than the entire LAN. The Pi uploader connects to public HTTPS
-and does not need Tailscale installed. Keep VPS public DNS/Pushover independent
-of home DNS. Verify the Pi's resolver behavior if the Pi 4 fails.
+Store actual Pushover application/user keys in pushover.json, owned by axocare,
+mode 0400. Each key must be the provider's thirty-character value; the example is
+an intentionally invalid placeholder. Store the narrowly scoped Cloudflare DNS
+edit token in ddns.token, owned by axocare-ddns, mode 0400. Pushover credentials
+are never supplied to nginx, the camera service or the dashboard.
 
-## Application defaults and secrets
+Shelly is explicitly excluded with shelly_enabled: false; do not configure a
+placeholder address or emit missing-Shelly alerts. Commission sensors first with
+alerts_enabled: false. Confirm explicit water ID,
+I2C chip identities/addresses, CRC/error behavior and actual Shelly read-only RPC
+responses. Then enable local alerts with provisioned Pushover keys. Sensor
+calibration remains zero and chiller activity remains unknown.
 
-Load a versioned configuration file on each host. Require device identity, explicit
-sensor ID/addresses, acquisition intervals, DB path, upload URL, thresholds,
-retention/budgets, and local bind address. Local diagnostic API defaults to
-127.0.0.1:8080 and is reachable through an SSH tunnel over existing LAN/Tailscale
-access; optional LAN binding must be explicitly firewall-restricted. VPS Go also
-binds loopback on its own host. Share public-read schemas, not process state.
+Validate configurations before enabling services:
 
-Store the Pi ingestion/camera credential in root/service-readable files, never
-in Git, query strings, logs, or the dashboard bundle. Use a 256-bit random opaque
-token mapped to the provisioned device on the VPS. Rotate by temporarily accepting
-old and new token hashes, deploy the new Pi secret, observe successful fresh
-reports, and retire the old token. Pushover credentials exist only on the VPS.
-Cookie-based anonymous camera capabilities are separate from device credentials.
+```sh
+sudo -u axocare axocare-pi -config /etc/axocare/pi.yaml -check-config
+sudo -u axocare-camera axocare-camera -config /etc/axocare/camera.yaml -check-config
+sudo -u axocare-ddns python3 /usr/local/libexec/axocare-ddns.py --check-config
+```
 
-Use SQLite WAL, foreign keys, a single serialized write path per database,
-`synchronous=FULL`, and a five-second busy timeout. Bound read transactions and
-run checkpoints/pruning incrementally. Migrations run once before accepting
-traffic; reject an unknown newer DB schema. Back up before destructive schema
-changes. Do not run migrations concurrently from multiple services.
+Install scripts/ddns.py as /usr/local/libexec/axocare-ddns.py. Install the DDNS unit
+and timer. Existing configurations lacking upload_enabled preserve legacy remote
+enabled behavior; explicitly choose the new local mode rather than relying on
+that compatibility default. Existing queued records remain preserved and consume
+space; do not acknowledge or erase them to make a dashboard look healthy.
 
-## Recovery procedures
+## 3. USB commissioning
 
-| Failure | Required response |
-| --- | --- |
-| Sensor/Shelly error | Keep other acquisition paths running; retain invalid sample evidence; notify using the alert matrix |
-| Internet/VPS unavailable | Continue local writes, bounded retry, live-first replay after reconnect |
-| Pi process restart | systemd restart, new boot UUID, restore durable queue; reset observation continuity |
-| Low disk | Stop camera, prune eligible data, honor queue loss accounting; never claim writes succeeded when they failed |
-| VPS restart | Restore DB incident/outbox state; invalidate camera sessions; re-evaluate deadlines |
-| VPS lost | Recreate host from documented inventory, install matching release, restore verified DB, restore/provision secrets and TLS, reconcile with fresh Pi data before sending old notifications |
-| Backup job missed | Preserve four valid copies; log failure on development server; manual inspection in V1 because independent watchdog is deferred |
+Install FFmpeg and v4l-utils on the Pi. Run v4l2-ctl --list-devices and
+v4l2-ctl --device=/dev/video0 --list-formats-ext, replacing the device as observed.
+Check /dev/v4l/by-id and record its matching real device. Update both camera.yaml
+and DeviceAllow in axocare-camera.service. The video group must have access.
 
-Weekly backup deployment default is Sunday 03:00 UTC. Set cron
-timezone explicitly where supported, or translate to the server timezone and
-document it. Use a restricted Tailscale SSH snapshot operation, SQLite online
-backup, transfer to the development server, checksum/integrity validation, then
-rotate to the newest four successful copies. Allow one job at a time, two retries
-within one hour, thirty minutes per attempt, and 2 GiB free destination headroom
-above the expected snapshot size. Confirm actual free space before enabling.
+Validate the selected encoder using the target OS FFmpeg build. Default libx264
+needs no additional device; h264_v4l2m2m needs explicit verified encoder device
+access. Native stream copy is permitted only for verified H.264 input with usable
+keyframe timing. Measure CPU, temperature and acquisition timing at the selected
+640 x 480 / 5 fps starting profile.
 
-Initial recovery objective is restore service within four hours of an operator
-starting recovery. Backup recovery point can be up to seven days old when jobs
-succeed; Pi replay can improve measurement coverage but is not guaranteed to
-restore incident state. Perform an isolated restore before launch and quarterly
-thereafter. No automated external backup/monitor health service is configured.
+The camera uses separate state/runtime paths and a persistent monthly usage DB.
+Do not erase that DB to restart capture: doing so resets the traffic budget.
 
-## Deployment sequence and acceptance gates
+## 4. Public HTTPS and DDNS
 
-1. Verify image/ARMv6 SQLite and camera dependency support on the actual Pi.
-2. Verify 1-Wire and I2C detection and pin identity; preserve thermostat control.
-3. Run acquisition and persistence without remote dependencies; test power restart.
-4. Configure device identity/credentials, deploy VPS services, DNS, and TLS.
-5. Exercise fresh upload, duplicate acknowledgement, outage detection and replay.
-6. Validate temperature incidents with injected test telemetry in an isolated
-   installation, including boundary and recovery duration; do not heat/cool the
-   animal's aquarium to trigger tests.
-7. Validate the independent camera workload, video limits, restart cleanup, and
-   aggregate budget without missing approved sensor/report schedules.
-8. Verify backup transfer and restore, then arm the real installation's silence
-   timer and perform one explicit Pushover test.
+The hostname `axocare.example.com` is a documentation placeholder. Replace it in
+both application configurations, nginx templates, certificate commands and DDNS
+configuration with the deployment hostname. Record actual network addresses,
+hardware identities and private provisioning details outside the repository.
 
-The commissioning sheet records actual sensor IDs/addresses, wiring sign-off,
-Shelly firmware, chiller electrical ratings, UPS coverage/runtime, calibrated
-power states, measured camera bitrate/load/latency, OS/build hashes, DNS/TLS,
-backup timestamp/checksum, and notification test results. Water calibration is
-deferred and activity diagnosis stays disabled until its baseline is verified.
+Reserve the Pi's LAN address. Configure the existing Cloudflare A record as
+DNS-only, with no AAAA record until IPv6 reachability and filtering are verified.
+Run the DDNS script and enable its timer after checking the exact hostname/record
+binding. The updater discovers a global IPv4 address over HTTPS, verifies the
+existing record and applies a DNS-only PATCH only when necessary.
 
-## Sources
+Forward TCP 80 and 443 to nginx on the Pi. Port 80 serves only ACME challenges and
+HTTPS redirects. Keep 8080, 8081, SSH, internal health and sensors private. Review
+router/host IPv6 rules as well as IPv4. Public IP ownership alone is not proof of
+working external access; test from a separate network.
 
-- [Raspberry Pi OS images](https://www.raspberrypi.com/software/operating-systems/).
-- [Go SQLite driver build requirements](https://github.com/mattn/go-sqlite3).
-- [Ubuntu release lifecycle](https://ubuntu.com/about/release-cycle).
-- [SQLite consistent backup](https://sqlite.org/backup.html).
-- [Raspberry Pi GPIO header](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#gpio).
-- [DS18B20 electrical interface](https://www.analog.com/media/en/technical-documentation/data-sheets/ds18b20.pdf).
+Install nginx/Certbot. Start with deploy/nginx-bootstrap.conf and the challenge
+webroot /var/lib/letsencrypt. Issue the certificate using the operator's real
+account details:
+
+```sh
+sudo certbot certonly --webroot -w /var/lib/letsencrypt -d axocare.example.com
+```
+
+Replace the bootstrap file with deploy/nginx-axocare.conf, remove conflicting
+distribution default sites, and run nginx -t before reload. Do not enable the
+bootstrap and final files together. Enable the distribution Certbot renewal timer
+and a successful-renewal deploy hook that reloads nginx. Verify certbot renew
+--dry-run and the actual public chain. No certificate was issued by this change.
+
+nginx overwrites X-Real-IP for loopback backends and removes arbitrary forwarded
+addresses. Only the camera backend trusts that header from a loopback peer. It
+exposes only specified public API/static/session/media paths; /internal/health and
+legacy device ingestion/uploads are not routed publicly.
+
+## 5. Local alerts and maintenance
+
+The Pi evaluates temperature continuity, component availability, storage pressure
+and clock health using durable incident state and notification intents. A separate
+worker sends Pushover, validates both HTTP status and provider status, retries
+failures and schedules reminders from accepted sends. Restart resets pending
+continuity; firing incidents remain open through uncertainty. Pushover timeouts
+can lead to duplicate delivery after retry.
+
+Use private operator access for bounded notification suppression:
+
+```sh
+sudo -u axocare axocare-pi -config /etc/axocare/pi.yaml -maintenance 30m
+sudo -u axocare axocare-pi -config /etc/axocare/pi.yaml -maintenance 0s
+```
+
+Maximum suppression is two hours. Incidents are still evaluated and recorded;
+delivery resumes automatically. A Pi/internet outage cannot independently notify
+the owner while AWS is on standby. A database that cannot persist an incident
+also prevents a durable new notification until writes recover; inspect service
+logs and internal health during storage-failure acceptance.
+
+## 6. Backups and restore
+
+Install deploy/axocare-backup-export at /usr/local/libexec/axocare-backup-export
+(root-owned/executable). Use a restricted private SSH key/account able to run that
+fixed command as axocare; the existing private LAN/subnet-router path can reach
+this dedicated Pi. Do not forward public SSH or add a backup HTTP endpoint.
+
+On the development server, use scripts/backup-pi.py with an SSH alias and absolute
+backup destination. Default scheduling remains Sunday 03:00 UTC,
+with four successful snapshots. See [backup instructions](backups.md) for integrity,
+retention, retries and isolated restoration.
+
+## 7. Acceptance record
+
+Keep checks timestamped with release/image/compiler hashes and operator identity:
+
+- Sensors/Shelly: independent failures, exact devices, units, polling cadence,
+  unknown activity and zero correction.
+- Clock/storage: uncertain boot, NTP trust, clock jumps, interrupted writes,
+  pressure/retention, legacy queue preservation and clean reopen.
+- Alerts: boundaries/durations, reminder/recovery, missing sensors, maintenance,
+  provider failure and one explicitly authorized real Pushover test.
+- Camera: startup, five viewers, sixth rejection, expiry, unplug/replug, stale media,
+  restart, persistent budget exhaustion and hidden/paused viewer behavior.
+- Network: public DNS/IP changes, firewall, TLS renewal, unavailable internet,
+  stale dashboard, and continued local acquisition without a remote receiver.
+- Operations: power/UPS restart and isolated backup restoration.
+- Soak: 24 hours of acquisition including at least one hour with five video viewers;
+  no acquisition schedule misses attributable to camera work, no unbounded growth.
+
+AWS remains a [documentation TODO](external-monitoring.md#todo-resume-aws-external-monitoring).
+No cloud account or production host changes are implied by software test success.

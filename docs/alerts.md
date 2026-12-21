@@ -1,6 +1,17 @@
 # Alert State Machine and Operations Matrix
 
-Status: Approved operating rules plus specified engineering behavior for V1.
+Status: Pi-local evaluator and durable Pushover delivery implemented; actual
+hardware and provider delivery acceptance remain pending. AWS is on standby.
+
+The Pi owns evaluation and delivery in the current phase. Shelly is intentionally
+disabled for this installation; its missing-data rule and pending deliveries are
+suppressed while disabled, without fabricating recovery of old incidents. Installation-silence
+checks below are a future external-monitoring TODO and are not evaluated locally.
+Pushover requires a working Pi and internet connection. Pending temperature
+continuity resets across boot/invalid/gapped evidence; active incidents persist.
+Maintenance is a private CLI operation capped at two hours; delivery is suppressed
+while evaluation continues. A fully unwritable database can delay a new durable
+incident/notification until writes recover. No independent outage channel exists.
 
 ## Rule matrix
 
@@ -8,7 +19,7 @@ Status: Approved operating rules plus specified engineering behavior for V1.
 | --- | --- | --- | --- |
 | High water temperature | Effective DS18B20 > 20.5 C continuously for 60 s | <= 20.0 C continuously for 60 s | Pushover priority 1; 20-minute reminders |
 | Low water temperature | Effective DS18B20 < 14.0 C continuously for 300 s | >= 14.5 C continuously for 60 s | Priority 0; 20-minute reminders |
-| Installation silent | No eligible live report for 180 s; evaluate every 60 s | One fresh authenticated eligible live report | Priority 0; 20-minute reminders |
+| Installation silent (AWS TODO) | No eligible live report for 180 s; evaluate every 60 s | One fresh authenticated eligible live report | Priority 0; 20-minute reminders |
 | Water unavailable | No valid water observation for 60 s while reports remain current | One fresh valid water sample | Priority 0; 20-minute reminders |
 | Shelly unavailable | No valid power observation for 60 s while reports remain current | One fresh valid power sample | Priority 0; 20-minute reminders |
 | Ambient unavailable | No valid ambient module observation for 300 s while reports remain current | One fresh valid ambient observation | Priority 0; 20-minute reminders |
@@ -43,7 +54,7 @@ timers. A firing incident remains open through uncertainty; missing data is not
 evidence of recovery. Seven valid ten-second readings spanning sixty seconds
 can establish the high trigger or recovery; the low trigger requires 300 seconds.
 
-Use server monotonic time for within-process silence and retry timers; persist UTC
+Use Pi process monotonic time for within-process silence and retry timers; persist UTC
 deadlines and observation evidence to restore after restart. Re-evaluate persisted
 deadlines on boot, but do not infer observation continuity across unproven gaps.
 Older/reordered data cannot move a watermark backwards. A late record received

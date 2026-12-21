@@ -1,0 +1,47 @@
+[Unit]
+Description=Axocare on-demand USB HLS camera
+After=network.target
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=axocare-camera
+Group=axocare-camera
+SupplementaryGroups=video
+ExecStartPre=/usr/local/bin/axocare-camera -config /etc/axocare/camera.yaml -check-config
+ExecStart=/usr/local/bin/axocare-camera -config /etc/axocare/camera.yaml
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=15s
+StateDirectory=axocare-camera
+StateDirectoryMode=0700
+RuntimeDirectory=axocare-camera
+RuntimeDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+CapabilityBoundingSet=
+# Scope to the commissioned camera and any explicitly selected hardware encoder.
+DevicePolicy=closed
+DeviceAllow=/dev/video0 rw
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryHigh=192M
+MemoryMax=256M
+CPUQuota=100%
+Nice=10
+TasksMax=48
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=axocare-camera
+
+[Install]
+WantedBy=multi-user.target

@@ -14,6 +14,7 @@ type State struct {
 	Boot                                           string
 	Start                                          time.Time
 	storage, clock, completed, suspended, pressure bool
+	powerDisabled                                  bool
 	lastCompleted                                  *time.Time
 	water, ambient, power                          time.Time
 	stats                                          store.Stats
@@ -29,6 +30,7 @@ type Snapshot struct {
 	LastCompleted *time.Time
 	Suspended     bool
 	Pressure      bool
+	PowerDisabled bool
 }
 
 func New(boot string, start time.Time) *State { return &State{Boot: boot, Start: start, storage: true} }
@@ -55,6 +57,11 @@ func (s *State) observeClock(now time.Time, uptime time.Duration, synchronized b
 	s.clock = s.coherent >= 2
 	s.previous = now
 	s.previousUptime = uptime
+}
+func (s *State) SetPowerDisabled(disabled bool) {
+	s.mu.Lock()
+	s.powerDisabled = disabled
+	s.mu.Unlock()
 }
 func (s *State) Clock() bool         { s.mu.RLock(); defer s.mu.RUnlock(); return s.clock }
 func (s *State) Storage(ok bool)     { s.mu.Lock(); s.storage = ok; s.mu.Unlock() }
@@ -95,8 +102,8 @@ func (s *State) Snapshot(now time.Time) Snapshot {
 	state := "ok"
 	if !s.completed {
 		state = "starting"
-	} else if !s.storage || !s.clock || s.suspended || s.pressure || h.WaterAge == nil || h.AmbientAge == nil || h.PowerAge == nil || (h.WaterAge != nil && *h.WaterAge > 20) || (h.AmbientAge != nil && *h.AmbientAge > 20) || (h.PowerAge != nil && *h.PowerAge > 15) {
+	} else if !s.storage || !s.clock || s.suspended || s.pressure || h.WaterAge == nil || h.AmbientAge == nil || (!s.powerDisabled && h.PowerAge == nil) || (h.WaterAge != nil && *h.WaterAge > 20) || (h.AmbientAge != nil && *h.AmbientAge > 20) || (!s.powerDisabled && h.PowerAge != nil && *h.PowerAge > 15) {
 		state = "degraded"
 	}
-	return Snapshot{Health: h, Boot: s.Boot, Uptime: now.Sub(s.Start).Milliseconds(), State: state, LastCompleted: s.lastCompleted, Suspended: s.suspended, Pressure: s.pressure}
+	return Snapshot{Health: h, Boot: s.Boot, Uptime: now.Sub(s.Start).Milliseconds(), State: state, LastCompleted: s.lastCompleted, Suspended: s.suspended, Pressure: s.pressure, PowerDisabled: s.powerDisabled}
 }

@@ -1,0 +1,9 @@
+#!/bin/sh
+# Run as axocare through a private, forced-command SSH key. No arguments accepted.
+set -eu
+if [ "$#" -ne 0 ]; then exit 1; fi
+umask 077
+stage=$(mktemp -d /var/lib/axocare/backup.XXXXXXXX)
+trap 'rm -rf -- "$stage"' EXIT HUP INT TERM
+/usr/local/bin/axocare-pi -config /etc/axocare/pi.yaml -backup "$stage/snapshot.db"
+cat "$stage/snapshot.db"

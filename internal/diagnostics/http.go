@@ -4,8 +4,11 @@ package diagnostics
 import (
 	"context"
 	"encoding/json"
+	"github.com/TavoJG/axocare-v2/internal/alerts"
+	"github.com/TavoJG/axocare-v2/internal/dashboard"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,6 +18,7 @@ import (
 )
 
 type API struct {
+	Alerts *alerts.Engine
 	Store  *store.Store
 	Status *status.State
 	Now    func() time.Time
@@ -25,6 +29,8 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/current", a.current)
 	mux.HandleFunc("GET /api/v1/history", a.history)
 	mux.HandleFunc("GET /internal/health", a.health)
+	mux.HandleFunc("GET /api/v1/incidents", a.incidents)
+	mux.Handle("GET /", dashboard.Handler())
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -50,8 +56,12 @@ func (a *API) current(w http.ResponseWriter, r *http.Request) {
 	snap := a.Status.Snapshot(now)
 	ctx, cancel := context.WithTimeout(r.Context(), time.Second)
 	defer cancel()
-	out := map[string]any{"server_time": now.UTC(), "installation_status": snap.State, "chiller_activity": "unknown"}
+	out := map[string]any{"server_time": now.UTC(), "installation_status": snap.State, "chiller_activity": "unknown", "power_monitoring_enabled": !snap.PowerDisabled}
 	for _, name := range model.PublicMetrics {
+		if snap.PowerDisabled && (name == "power_w" || name == "current_a" || name == "voltage_v" || name == "energy_total_wh") {
+			out[name] = model.PublicValue{Status: "unavailable"}
+			continue
+		}
 		attempt, e := a.Store.Latest(ctx, name, false)
 		if e != nil {
 			fail(w, 503, "storage_unavailable")
@@ -102,16 +112,20 @@ func (a *API) history(w http.ResponseWriter, r *http.Request) {
 	from, e1 := time.Parse(time.RFC3339Nano, q.Get("from"))
 	to, e2 := time.Parse(time.RFC3339Nano, q.Get("to"))
 	res := q.Get("resolution")
-	if res == "" || res == "auto" {
-		res = "raw"
-	}
-	if !valid || e1 != nil || e2 != nil || !from.Before(to) || to.Sub(from) > 2*time.Hour || res != "raw" || from.Before(a.now().Add(-30*24*time.Hour)) {
+	res, resolutionError := store.HistoryResolution(res, from, to, a.now())
+	if !valid || e1 != nil || e2 != nil || resolutionError != nil {
 		fail(w, 422, "unsupported_history_range")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), time.Second)
 	defer cancel()
-	points, e := a.Store.History(ctx, name, from, to)
+	var points []model.Point
+	var e error
+	if res == "raw" {
+		points, e = a.Store.History(ctx, name, from, to)
+	} else {
+		points, e = a.Store.Aggregate(ctx, name, res, from, to)
+	}
 	if e != nil {
 		if e.Error() == "history point limit exceeded" {
 			fail(w, 422, "history_point_limit")
@@ -120,7 +134,7 @@ func (a *API) history(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	write(w, 200, model.History{Metric: name, Resolution: "raw", From: from.UTC(), To: to.UTC(), Points: points})
+	write(w, 200, model.History{Metric: name, Resolution: res, From: from.UTC(), To: to.UTC(), Points: points})
 }
 func (a *API) health(w http.ResponseWriter, r *http.Request) {
 	host, _, e := net.SplitHostPort(r.RemoteAddr)
@@ -130,4 +144,28 @@ func (a *API) health(w http.ResponseWriter, r *http.Request) {
 	}
 	v := a.Status.Snapshot(a.now())
 	write(w, 200, map[string]any{"role": "pi", "state": v.State, "storage_writable": v.Health.Storage, "last_completed_cycle_at": v.LastCompleted})
+}
+
+func (a *API) incidents(w http.ResponseWriter, r *http.Request) {
+	limit := 20
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > 100 {
+			fail(w, 422, "invalid_limit")
+			return
+		}
+		limit = n
+	}
+	engine := a.Alerts
+	if engine == nil {
+		engine = &alerts.Engine{Store: a.Store}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), time.Second)
+	defer cancel()
+	result, err := engine.Incidents(ctx, limit)
+	if err != nil {
+		fail(w, 503, "storage_unavailable")
+		return
+	}
+	write(w, 200, result)
 }

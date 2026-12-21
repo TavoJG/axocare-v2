@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh Axocare DDNS every five minutes
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=5min
+RandomizedDelaySec=15s
+Unit=axocare-ddns.service
+
+[Install]
+WantedBy=timers.target

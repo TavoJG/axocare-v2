@@ -1,61 +1,87 @@
 # Axocare V2
 
-Axocare V2 is a planned system for monitoring aquarium water temperature,
-ambient temperature and humidity, and an external chiller's electrical usage.
-It replaces the monitoring functionality of `../axocare-control` and does not
-control relays or the chiller.
+Axocare monitors one aquarium's water temperature, ambient temperature/humidity,
+and a Peltier chiller's electrical usage. It never actuates relays or controls the
+chiller thermostat.
 
-## Selected architecture
+## Current architecture
 
-- Raspberry Pi Zero W 1.1 for local sensor acquisition and storage.
-- One aquarium with a DS18B20 water sensor and an AHT20/BMP280 ambient module.
-- Shelly EM Mini Gen4 for chiller electrical telemetry.
-- One local Go service with SQLite and a read-only REST API.
-- Shelly acquisition over local HTTP every 5 seconds, sensor readings every
-  10 seconds, and outbound telemetry every 30 seconds.
-- DigitalOcean VPS with Go, SQLite, nginx, and Let's Encrypt at `axocare.example.com`.
-- Public read-only dashboard with throttling; Pushover notifications.
-- OV5647 5 MP public on-demand H.264/HLS video, 640 x 480 at 5 fps.
-- Cloudflare DNS-only; no independent VPS watchdog in V1.
+- Dedicated Raspberry Pi 4 Model B and the USB webcam already used in V1.
+- Go acquisition, local SQLite, public read-only API, embedded dashboard, and
+  local Pushover alert evaluation/delivery.
+- DS18B20 water sensor and AHT20/BMP280 ambient module, sampled every 10 seconds.
+  Shelly acquisition is explicitly deferred for this installation; its existing
+  adapter can be enabled later after commissioning.
+- Thirty days of detailed readings and one year of UTC minute summaries on the Pi.
+- nginx and Let's Encrypt at `axocare.example.com`, with Cloudflare DNS-only DDNS.
+  Forward HTTPS and the HTTP ACME challenge path from the owner's public address.
+- Separate on-demand USB H.264/HLS service, initially 640 x 480 at 5 fps, with five
+  viewers, five-minute sessions, and a persistent 100 GiB/month camera payload budget.
+- Pushover temperature and sensor alerts originate on the Pi, with durable local
+  incident state, retries, reminders, and recovery. Credentials stay on the Pi.
+- AWS monitoring is **on standby, documentation TODO only**. No VPS is needed for
+  this topology. Pi/internet outages currently have no independent notification.
+- The example sets `shelly_enabled: false` to omit power polling/alerts and hide
+  the power card. `upload_enabled: false` selects local-only operation: local writes create no
+  new remote queue. Existing queued records are preserved, not falsely acknowledged.
 
-## Design documentation
+## Implementation and acceptance
 
-- [Architecture and design package](docs/design.md)
-- [External monitoring and infrastructure comparison](docs/external-monitoring.md)
-- [Monthly hosting cost estimate](docs/cost-estimate.md)
-- [Public dashboard, Cloudflare, HTTPS, and throttling](docs/public-access.md)
-- [Approved decisions and remaining work](docs/decisions.md)
-- [Camera hardware and on-demand delivery](docs/camera.md)
-- [External database backup and recovery](docs/backups.md)
-- [API placement and Pi-to-VPS data flow](docs/data-flow.md)
-- [Deferred independent watchdog](docs/watchdog.md)
-- [OpenAPI contract](api/openapi.yaml)
-- [Data model and synchronization](docs/data-model.md)
-- [Alert state machine](docs/alerts.md)
-- [Deployment and recovery](docs/operations.md)
-- [Phased implementation and acceptance](docs/implementation-plan.md)
-- [Pi service implementation and commissioning](docs/pi-module.md)
-- [Sensor wiring and verification](docs/sensor-wiring.md)
+Local acquisition, aggregate history, incident API, dashboard, local alerts,
+on-demand camera service, and deployment/backup/DDNS templates are implemented.
+Software tests run on the development host. No Pi, router, DNS record, certificate,
+or AWS resource is provisioned automatically by this repository. A manually
+commissioned Pi has verified acquisition, HTTPS, DDNS and a Pushover setup test;
+see the [sanitized commissioning record](docs/commissioning-pi4.md).
 
-The V1 design is specified for phased implementation with explicit hardware
-acceptance gates. Sensor/camera commissioning and ARMv6 build verification remain.
-AI features and import of the previous project's history are out of scope.
-The local Pi monitoring service is implemented, with unit/integration tests and
-systemd/build templates. ARMv6 hardware acceptance remains pending; the VPS,
-dashboard, alerts, and camera agent are not implemented. See the
-[Pi service guide](docs/pi-module.md) for build, configuration, and commissioning.
+Production acceptance still requires the actual Pi OS/toolchain, RAM/storage/power
+inventory, camera-format and encoder checks, sensor commissioning, external HTTPS
+and TLS-renewal tests, real Pushover delivery, backup restore, and a 24-hour soak.
+See [Pi 4 deployment and acceptance](docs/operations.md).
 
-The REST interface is specified in OpenAPI YAML before endpoint implementation.
-Implementation must include happy-path unit tests and relevant edge cases,
-following `AGENTS.md`.
+All domains, addresses and sensor IDs in public examples are placeholders.
+Replace `axocare.example.com` consistently in the application/camera settings,
+nginx files, certificate commands and DDNS configuration before deployment.
+Keep installation-specific configuration, credentials and operational notes
+outside version control; ignored local paths are listed in `.gitignore`.
 
-## Pull request checks
+The spec-driven REST contract is [OpenAPI YAML](api/openapi.yaml). Define or update
+that contract before implementing endpoints. Legacy remote ingestion/camera upload
+operations remain marked deferred/deprecated; the local server does not serve them.
 
-GitHub Actions runs `make check` for every opened, updated, or reopened pull
-request: Go race tests, `go vet`, OpenAPI/example validation, and pre-commit hooks.
-The workflow uses the Go version from `go.mod`, enables CGO for SQLite, and cancels
-superseded runs for the same PR. Hardware commissioning remains separate.
+## Development
+
+Use the Go version pinned in `go.mod`, a C compiler for SQLite, and Node 20+ for
+the dashboard tests. Build frontend
+assets off-device; the dashboard is embedded and has no runtime Node dependency.
+It vendors the BSD-licensed HLS.js 1.7.5 light player for browsers requiring MSE.
+
+```sh
+python3 -m venv /tmp/axocare-dev
+/tmp/axocare-dev/bin/pip install -r requirements-dev.txt
+PATH=/tmp/axocare-dev/bin:$PATH make check
+make build
+dist/axocare-pi -sqlite-smoke /tmp/axocare-disposable-smoke.db
+```
+
+`make check` validates OpenAPI/examples, runs Python operations tests, `go vet`, Go
+race tests, and pre-commit hooks. Include new files in the pre-commit invocation
+before their first commit. Hardware checks are separate from unit tests.
+
+## Documentation
+
+- [Design](docs/design.md) and [decisions](docs/decisions.md).
+- [Data model](docs/data-model.md), [data flow](docs/data-flow.md), and [alerts](docs/alerts.md).
+- [Public access](docs/public-access.md), [camera](docs/camera.md), and [operations](docs/operations.md).
+- [Backups](docs/backups.md) and [Pi service](docs/pi-module.md).
+- [Implementation acceptance](docs/implementation-plan.md).
+- [Deferred external monitoring TODO](docs/external-monitoring.md#todo-resume-aws-external-monitoring).
+- [Sensor wiring](docs/sensor-wiring.md) and [reference hosting estimates](docs/cost-estimate.md).
+
+AI and importing previous history remain out of scope. Calibration remains at zero
+until separately validated. New baselines for chiller-state inference still require
+commissioning.
 
 ## License
 
-MIT
+MIT. The embedded HLS player has its own [BSD license](internal/dashboard/HLS-LICENSE.txt).

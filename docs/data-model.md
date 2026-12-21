@@ -1,177 +1,100 @@
-# Data Model and Synchronization Rules
+# Local Data Model and Retention
 
-Status: V1 implementation specification. Values below are engineering defaults;
-changes must update the OpenAPI contract and acceptance criteria together.
+Updated: 2026-12-20. SQLite is authoritative on the dedicated Pi; AWS is deferred.
 
-## Identity, time, and quality
+## Observations and freshness
 
-- Provision one installation identity, `aquarium-1`, and a device credential on
-  the Pi and VPS. Bind credentials to that identity; the request cannot select a
-  different installation. Keep internal identities out of public responses.
-- Generate a new UUID boot identity at process start. Assign a monotonically
-  increasing sequence to every acquisition record within that boot, across both
-  sensor and power acquisition. Sample UUIDs and payloads remain immutable.
-- Store both observation UTC time and process-monotonic uptime. Observation time
-  is nullable before clock synchronization. The VPS also records receipt time.
-  Sequence numbers establish order within a boot; UUIDs are not time ordering.
-- Each metric has a nullable value and quality: `ok`, `error`, or `unavailable`.
-  A non-`ok` value is null. Never replace failures with the previous good reading.
-  Reject NaN/infinity. One ambient failure does not invalidate water readings.
-- Validate humidity within 0 to 100%, nonnegative current/voltage/cumulative
-  consumed energy, and positive pressure. Keep signed active power for diagnosis,
-  but negative power does not establish the chiller's normal active state.
-- Preserve raw water temperature, effective calibrated temperature, calibration
-  version, and the zero default offset. Calibration is deferred; both values are
-  initially equal. Store future calibration changes as versions, not rewrites.
-- A live report must be newly generated, clock-synchronized, no more than sixty
-  seconds old at receipt, and no more than five seconds in the future. Older or
-  unsynchronized reports may be stored but cannot establish observation freshness
-  or temperature continuity. Track authenticated transport receipt separately.
-- Compare within-boot observation UTC deltas with monotonic uptime deltas; a
-  discrepancy over five seconds resets continuity and marks the clock uncertain
-  until two coherent fresh reports establish the new clock relationship.
-- Health must still report when clock synchronization or SQLite writes fail;
-  use a bounded best-effort in-memory health report in that exceptional case.
-  Never acknowledge unpersisted measurements locally as synchronized.
+Samples have immutable IDs, boot/sequence identity, monotonic uptime, kind, raw
+metric values/quality and an optional trusted UTC observation timestamp. Water
+includes raw/effective temperature and uncalibrated-v1 with zero correction.
+Unknown UTC is null and excluded from time-based histories and summaries.
 
-## Logical tables
+Latest attempts and latest-valid values are indexed separately. Water/ambient
+values become stale after twenty seconds, power/current/voltage after fifteen
+seconds and energy after 120 seconds. A failed latest attempt immediately makes
+an old valid value stale. Unscheduled energy reads are not failed attempts. Values
+from another process boot remain stale until new observations arrive.
 
-These are logical table requirements. The Pi implementation combines sensor and
-power records in indexed `samples`/`metrics` tables and uses `outbound`/`batches`
-for the logical outbound tables. `metadata` holds installation binding, queue
-counters, loss totals, and the energy epoch; `loss_ranges` preserves pruning
-evidence. The VPS table implementation remains pending.
+## SQLite tables and migration
 
-| Store | Table | Key and contents |
-| --- | --- | --- |
-| Both | `schema_migrations` | Applied schema version, checksum, application time |
-| Both | `sensor_samples` | Sample UUID; installation, boot, sequence, observation/receipt time, uptime, water raw/effective C, room C, relative humidity %, pressure hPa, metric quality, calibration version |
-| Both | `power_samples` | Sample UUID; installation, boot, sequence, observation/receipt time, uptime, active W, current A, voltage V, cumulative consumed Wh, quality and energy-counter epoch |
-| Pi | `outbound_samples` | Sample UUID, kind, enqueue time, serialized-size accounting, delivery/quarantine state |
-| Pi | `outbound_batches` | Immutable batch UUID, canonical payload/hash, member sample IDs, attempts, next attempt, delivery state |
-| VPS | `ingestion_batches` | Batch UUID, authenticated installation, canonical payload hash, receipt time, stored acknowledgement |
-| VPS | `sample_keys` | Installation/boot/sequence to sample UUID and content hash; retained while raw samples are retained |
-| VPS | `minute_summaries` | Installation, UTC minute, metric, calibration/energy epoch, min/max/sum/count, expected count, coverage, first/last value, energy delta and gaps |
-| VPS | `device_health` | Last authenticated receipt, last eligible live report, per-component observation times, clock/storage status, backlog and loss counters |
-| VPS | `incidents` | Installation/rule key, state, pending start, firing/resolved times, evidence watermarks and recovery timer |
-| VPS | `notification_outbox` | Incident/event key, priority, payload, attempts, next attempt, provider result, delivery state |
-| VPS | `maintenance_windows` | Expiry, scope, audit reason, creation time; managed privately |
-| VPS | `camera_usage` | UTC month, delivered byte count and daily accounting checkpoint; no media |
-| Both | `calibrations` | Version, offset, valid-from time, method/reference; initial version `uncalibrated-v1` |
+Checksummed schema v1 is preserved. Additive schema v2 introduces the local history
+and alert/media support without rewriting or deleting v1 observations:
 
-Index readings by installation and observation time, and use unique sample UUID
-and installation/boot/sequence constraints. Aggregate queries use indexed minute
-ranges. Do not scan the entire raw store for every dashboard request.
-
-## Ingestion transaction and acknowledgement
-
-Use the OpenAPI `TelemetryBatch` schema. Maximum total sensor plus power records
-is 500 and decoded JSON is at most 256 KiB. Reject compressed request bodies in
-V1 to keep input byte limits unambiguous. Each retry reuses the exact immutable
-batch UUID and content; do not refresh its health timestamps in place.
-
-Validate the whole batch before committing any of it. In one remote transaction,
-deduplicate/insert samples, update affected summaries, store eligible live health,
-and save the batch acknowledgement. Existing equal IDs/content are successful
-duplicates; an existing ID with different content is HTTP 409. HTTP 200 returns
-all accepted sample IDs, including successful duplicates. No partial success.
-
-The acknowledgement means the records were durably accepted, not that they became
-eligible for current alerts. A stale live batch can be accepted as history with
-`live_accepted=false`. Replayed data never advances liveness, evaluates past
-temperature incidents, or resolves present incidents. Backfill updates summaries
-idempotently and does not double-count energy or samples.
-
-Discard replay older than the thirty-day raw window deliberately: HTTP 422 with
-`retention_expired` identifies this condition and lists rejected sample IDs. The
-Pi records loss accounting, retires only those items, and re-batches the valid
-remainder with a new batch ID; do not silently treat expired records as stored. Summaries already
-persisted on the VPS remain. One-year history is not a guarantee of recovering
-data that never reached the VPS within its raw acceptance window.
-
-Samples with unknown observation UTC are stored with their receipt time but
-excluded from time-based public history and continuity. Do not rewrite immutable
-samples after NTP synchronization or invent observation times for them. New
-clock-valid observations resume normal history and alert evaluation.
-
-Keep batch acknowledgements for 31 days. After that, normal retention rejection
-and sample uniqueness prevent old retries from being mistaken for current data.
-During restore rollback, sample deduplication and live freshness rules still apply.
-
-## Queue and disk budgets
-
-| Budget | V1 default |
+| Table | Responsibility |
 | --- | --- |
-| Pi raw readings | 30 days |
-| Pi minute summaries | Not required; VPS owns long-term aggregation |
-| Unacknowledged queue | 30 days or 2 GiB of unique queued payload, whichever is reached first |
-| Pi application database and journals | Soft warning at 6 GiB; application budget 8 GiB |
-| Pi free-space reserve | 2 GiB; stop camera first, prune acknowledged old data, then record explicit loss if queue pruning is necessary |
-| Pi/VPS logs | 100 MiB per application host, seven-day age cap |
-| VPS database and journals | Warn at 8 GiB; reserve 5 GiB filesystem free space for recovery and operations |
-| Raw retention, VPS | 30 days |
-| Summary retention, VPS | Rolling 365 days including the newest 30 days |
-| Incident history | 365 days; keep active incidents regardless of age |
-| Live media | 32 MiB and approximately 12 seconds; never included in DB backups |
+| samples / metrics | Immutable observations, attempted/valid values and indexed time/latest reads |
+| summaries | Per-metric UTC minute sum/min/max/count and expected count |
+| energy_intervals | Valid whole counter intervals, retained separately without invented minute distribution |
+| alert_state | Durable evaluator cursor, per-rule continuity and active incident identity |
+| incidents | Sanitized firing/resolved history plus private delivery-acceptance bookkeeping |
+| notifications | Durable pending/accepted opening, reminder and recovery intents |
+| metadata / loss_ranges | Device binding, queue counters, loss accounting and private maintenance expiry |
+| outbound / batches | Legacy immutable remote synchronization, dormant in local-only mode |
+| camera_usage | Persistent UTC monthly byte reservation in the separate camera database |
 
-Budgets include realistic index/journal headroom and are acceptance limits, not
-predictions of actual size. Manage pruning in bounded chunks; SQLite file size
-may not shrink after deletion, so use free pages and scheduled incremental
-maintenance rather than repeatedly rewriting the entire database.
+Migration validates every known checksum and rejects unknown versions. It
+backfills known-UTC v1 summaries/energy intervals atomically. A sufficiently large
+old store can exceed startup migration deadlines; retain a verified snapshot and
+test the upgrade before production. The previous binary cannot open schema v2.
 
-If limits are reached, retain the newest measurements, shed oldest unsynchronized
-records only as a last resort, and increment a persistent loss counter with the
-discarded sequence/time range. Publish this in fresh health and show a gap.
-If disk writes are impossible, keep only a bounded current health snapshot in
-memory, report storage failure when networking permits, and never claim durable
-collection. UPS presence does not remove this failure mode.
+## Atomicity and local-only operation
 
-## Retry and replay
+Sample, per-metric values and summaries/energy evidence commit in one transaction.
+With upload_enabled: false, new samples have queued=0 and create no outbound rows.
+There is no remote worker and no ingestion URL/token requirement. Legacy queued
+samples/batches remain intact; local-only maintenance does not age-prune or shed
+them. They consume disk space and require a backed-up operator migration before
+future synchronization. Do not fabricate ACKs or erase a queue to hide pressure.
 
-- Live request timeout: ten seconds. Exponential backoff with jitter starts at
-  two seconds and caps at five minutes. Keep one in-flight telemetry request.
-- On reconnection, prioritize a new live health batch before historical replay.
-  Older timed-out live batches can be resent for storage without affecting health.
-- Limit replay to four batches/minute, up to 500 records each, in addition to two
-  scheduled live batches/minute. Device telemetry quota is twelve requests/minute.
-- HTTP 429 honors `Retry-After`; 5xx/timeouts retry. Authentication errors stop
-  replay and surface a local configuration failure. Do not hammer bad credentials.
-- Other 4xx failures quarantine the immutable batch and preserve its members for
-  diagnosis/rebatching; a bad record must not stall all future live health reports.
-  Never silently drop a rejected measurement. Bound quarantine to the queue budget.
+Explicit remote mode retains the existing durable batch/ACK retry implementation;
+its receiver remains an AWS TODO. Define its future monitoring-acceptance and
+retry/deduplication horizon before activation. Replay cannot establish liveness,
+regress incident state or generate past temperature notifications.
 
 ## Aggregation and energy
 
-Produce UTC-minute summaries with count, expected count, min, max, average, and
-coverage per metric. Compute averages from sums/counts when rolling minutes into
-longer chart intervals; do not average averages without weighting. Empty or
-unknown buckets contain null values and zero coverage. Preserve min/max so a
-short excursion is not hidden by averaging.
+Retain detailed observations for thirty days and minute summaries/valid energy
+intervals for a rolling 365 days. Min/max preserve excursions; rollups use total
+sum divided by total valid count, not averages of averages. Coverage is valid
+count divided by expected sampling opportunities, capped at one; current default
+cadences are six sensor and twelve power samples per minute. Missing buckets have
+null values, zero count and zero coverage.
 
-Use consumed-energy counter differences between valid consecutive power readings,
-not sampled watts alone. A counter drop, device replacement, or discontinuity
-starts a new epoch and produces an unknown delta until a valid pair exists. Do
-not subtract values from different epochs or generate negative consumption.
-For a gap spanning minutes, retain any valid total over the gap as an interval
-total, but do not invent a per-minute distribution. Mark individual minute energy
-unknown until actual Shelly historical records can supply it; historical recovery
-is a later optional enhancement, not assumed in V1.
+Energy uses consecutive valid cumulative counters from the same epoch and boot,
+with a positive time interval no longer than ninety seconds and no counter drop.
+Do not integrate sparse watts or subtract across resets. Retain the full valid
+counter interval and its delta. An interval contributes to an aggregate only when
+fully contained in that output bucket and query range; a cross-minute interval
+cannot be assigned arbitrarily to one minute. Energy coverage sums the included
+interval duration divided by the output bucket duration. Finer buckets may be
+unknown while a longer bucket can contain the valid total.
 
-## Public reads
+Raw energy points report valid interval deltas at the ending observation; absent
+unscheduled readings produce no point. Invalid/discontinuous pairs are null.
+Future Shelly historical recovery is optional and not assumed.
 
-For VPS current values, mark water, ambient, and power values stale after sixty
-seconds without a valid observation. This accommodates thirty-second report
-batching; do not reuse the Pi's fifteen-second local Shelly timeout as the VPS
-display threshold. On the Pi, water/ambient become stale after twenty seconds
-and power after fifteen seconds. The locally sampled minute energy counter uses
-120 seconds; unscheduled counter reads do not invalidate its last real attempt.
-Fresh reports carrying invalid samples or an
-unhealthy acquisition age must not falsely restore an old reading to `ok`.
+## Bounded public reads
 
-Publish only allowlisted numeric metrics, observation time/age, quality, coverage,
-and coarse incident status. No device IDs, serials, IPs, secrets, logs, or exception
-messages. History uses exclusive `to` and inclusive `from`, UTC buckets, and at
-most 2,000 points. Supported maximum spans are raw: two hours; 1m: one day; 15m:
-fourteen days; 1h: eighty-three days; 1d: 365 days. `auto` chooses the finest
-available resolution fitting the span and point limit. Raw data older than thirty
-days is not available. Reject unsupported explicit ranges with HTTP 422.
+Ranges are [from,to), trusted UTC only, with at most 2,000 points. Maximum spans:
+raw two hours; 1m one day; 15m fourteen days; 1h 83 days; 1d 365 days. Auto chooses
+the finest supported resolution fitting span/retention. Aggregate evidence uses
+complete UTC minutes within the requested range. Null buckets preserve gaps.
+
+Public current/history/incident data excludes raw internal health, private error
+text, tokens, notification payloads and admin settings. Incident reads are limited
+to 1..100 entries, most recently updated first. Internal health remains private.
+
+## Budgets and recovery
+
+Default detailed retention is thirty days, legacy queue payload budget 2 GiB,
+DB/journal pressure threshold 8 GiB and free-space reserve 2 GiB. Warning begins at
+6 GiB. Maintenance is bounded to 500 detailed samples per tick and incremental
+vacuum; summaries and intervals expire after 365 days. These are pressure budgets,
+not filesystem quotas. In local mode, retained pending remote records can prevent
+space reclamation; address the legacy backlog explicitly.
+
+The camera uses its own database and 100 GiB/month payload limit, reserving bytes
+before response writes. Measurement backups include local incident/outbox state.
+Restore and new boot reset pending continuity, while firing incidents need fresh
+evidence to resolve. Provider acceptance can be uncertain after rollback or timeout.
+See [backups](backups.md) and [alerts](alerts.md).

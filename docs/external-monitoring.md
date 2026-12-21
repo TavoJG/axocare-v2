@@ -1,11 +1,64 @@
 # External Monitoring Design
 
-Status: DigitalOcean V1 design specified; see the linked implementation contracts
-and hardware acceptance gates.
+Status: AWS monitoring deferred by the owner. The selected adaptation uses a
+dedicated Pi 4 Model B, the V1 USB webcam, and a Pi-hosted dashboard exposed through
+DDNS and direct HTTPS. The earlier DigitalOcean design below is retained as
+reference and does not authorize a VPS or AWS deployment.
 
-Updated: 2026-12-18.
+Updated: 2026-12-20.
 
-## Confirmed scope
+## Current phase: Local Pushover alerts
+
+The owner selected the Pi as the current alert evaluator and Pushover sender.
+Preserve the existing temperature and sensor-freshness rules, priorities,
+20-minute reminders, and recovery notifications from the [alert matrix](alerts.md).
+Keep acquisition independent of notification requests.
+
+Persist incident state and notification intents in local SQLite, and deliver
+notifications through a bounded worker with provider-response validation,
+backoff, and explicit uncertain-delivery handling. Restarts, stale data, and
+historical readings must not create false recoveries or replay old incidents.
+Store Pushover credentials privately on the Pi, never in dashboard assets or
+public responses. Delivery requires a working Pi and internet connection.
+
+Add an explicit local-only runtime mode before deployment: remote upload is
+disabled, no remote receiver URL/token is required, and new local samples do not
+create a permanent remote-upload backlog. Preserve any existing pending records
+without fabricating acknowledgements; define their migration/reactivation before
+enabling a future receiver. Local history and the notification outbox remain
+durable independently of remote synchronization. This mode is implemented in the current software; physical deployment and
+acceptance remain pending.
+
+## TODO: Resume AWS external monitoring
+
+The owner explicitly placed AWS monitoring on standby. Keep the future design
+documented, but do not provision AWS resources or implement the AWS receiver,
+evaluator, or notification delivery as part of the current adaptation.
+
+- [ ] Resume API Gateway HTTP API, Lambda, DynamoDB, and EventBridge Scheduler
+  planning when the owner requests external monitoring again.
+- [ ] Define durable monitoring acceptance, retry/deduplication retention, and
+  separation of live health from replay before changing the telemetry contract.
+- [ ] Preserve the existing temperature, sensor-freshness, reminder, and recovery
+  requirements when migrating alert ownership from the Pi. Define a coordinated
+  cutover so local and AWS evaluators do not send duplicate notifications.
+- [ ] Implement independent disconnection detection and Pushover delivery after
+  the external monitor is resumed and accepted.
+
+Until an external monitor is implemented and enabled, a Pi failure or home internet
+outage has no independent disconnection notification. The public dashboard and
+history may be unavailable during that outage, as accepted by the owner. The
+implemented uploader still requires a receiver and durable acknowledgements;
+the local-only runtime mode above must be selected and verified before deployment. Do not
+point it at an absent receiver or silently accumulate a permanent backlog.
+
+## Earlier DigitalOcean design (reference)
+
+The sections below describe the previous remote-history architecture. Statements
+about selected hosting, port forwarding, remote alert ownership, and outage
+availability are superseded by the adaptation and standby decision above.
+
+### Earlier confirmed scope
 
 - Monitor one aquarium independently of the Raspberry Pi's availability.
 - Provide a dashboard with history accessible outside the home.
@@ -14,20 +67,21 @@ Updated: 2026-12-18.
 - Apply the approved temperature limits, persistence, and recovery boundaries in
   [the main design](design.md#water-temperature-alert-thresholds).
 - Keep calibration deferred, with no temperature correction applied initially.
-- DigitalOcean with nginx and Let's Encrypt is selected at `axocare.example.com`.
+- The historical VPS candidate uses nginx and Let's Encrypt; deployment
+  hostnames are private configuration, with `axocare.example.com` as a placeholder.
 - Cloudflare is DNS-only. The owner deferred independent VPS health monitoring
   for V1; a VPS/evaluator failure has no independent notification.
 - The development server will back up the VPS database weekly using cron. DigitalOcean
   automatic backups are excluded. Retain four successful copies; see the
   [backup design](backups.md).
 - Camera viewing is in scope; AI and previous-history import are excluded.
-- The home LAN has a Raspberry Pi 4 providing DNS and acting as a Tailscale
-  subnet router, confirmed by the owner.
+- Existing LAN services and private network topology are outside this public
+  design record.
 - The remote dashboard and its read-only data are publicly accessible without
   sign-in, with request throttling. Administration and telemetry ingestion are
   separate authenticated operations.
-- The owner already has `example.com` registered with Cloudflare. The selected
-  hostname is `axocare.example.com`; no DNS changes have been made.
+- The estimate assumes an existing Cloudflare-managed domain. All example
+  hostnames must be replaced during private provisioning.
 
 ## Common architecture
 
