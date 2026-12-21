@@ -65,3 +65,24 @@ func TestClockJumpResetsTrust(t *testing.T) {
 		t.Fatal("clock did not recover")
 	}
 }
+
+func TestDisabledPowerDoesNotDegradeFreshSensors(t *testing.T) {
+	now := time.Now()
+	s := New("boot", now.Add(-time.Minute))
+	s.SetPowerDisabled(true)
+	s.ObserveClock(now.Add(-time.Second), true)
+	s.ObserveClock(now, true)
+	metrics := map[string]model.Metric{}
+	for _, name := range model.SensorMetrics {
+		metrics[name] = model.Number(18)
+	}
+	s.Complete(model.Sample{Kind: "sensor", Metrics: metrics}, now)
+	snap := s.Snapshot(now)
+	if !snap.PowerDisabled || snap.State != "ok" || snap.Health.PowerAge != nil {
+		t.Fatalf("disabled power degraded sensors: %+v", snap)
+	}
+	s.SetPowerDisabled(false)
+	if s.Snapshot(now).State != "degraded" {
+		t.Fatal("enabled missing power did not degrade health")
+	}
+}

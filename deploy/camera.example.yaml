@@ -1,0 +1,12 @@
+listen: 127.0.0.1:8081
+public_origin: https://axocare.example.com
+# Replace with the verified /dev/v4l/by-id/...-video-index0 path when available.
+device: /dev/video0
+directory: /run/axocare-camera
+database: /var/lib/axocare-camera/budget.db
+ffmpeg: /usr/bin/ffmpeg
+# Leave empty for V4L2 negotiation, or use a format confirmed by v4l2-ctl.
+input_format: ''
+# libx264, h264_v4l2m2m, or copy (requires input_format: h264).
+codec: libx264
+monthly_bytes: 107374182400

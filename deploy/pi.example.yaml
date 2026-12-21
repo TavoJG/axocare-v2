@@ -9,9 +9,14 @@ w1_root: /sys/bus/w1/devices
 i2c_bus: /dev/i2c-1
 aht_address: 0x38
 bmp_address: 0x77
-shelly_url: http://192.0.2.50
-upload_url: https://axocare.example.com/api/v1/device/telemetry
-token_file: /etc/axocare/device.token
+# Shelly is excluded from the current deployment.
+shelly_enabled: false
+# Existing configurations without upload_enabled retain legacy remote behavior.
+# This installation explicitly runs locally while AWS is on standby.
+upload_enabled: false
+public_origin: https://axocare.example.com
+alerts_enabled: true
+pushover_file: /etc/axocare/pushover.json
 sensor_interval: 10s
 power_interval: 5s
 energy_interval: 1m

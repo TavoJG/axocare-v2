@@ -255,3 +255,67 @@ func TestHumidityFailuresDoNotStopAcquisitionOrDiagnostics(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalOnlyRunDoesNotReadRemoteCredentialsOrQueueSamples(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/rpc/EM1Data.GetStatus" {
+			io.WriteString(w, `{"total_act_energy":42}`)
+		} else {
+			io.WriteString(w, `{"act_power":75,"current":0.7,"voltage":120}`)
+		}
+	}))
+	defer srv.Close()
+	c := config.Defaults()
+	c.Device = "aquarium-1"
+	c.UploadEnabled = false
+	c.TokenFile = filepath.Join(t.TempDir(), "does-not-exist")
+	c.UploadURL = ""
+	c.Database = filepath.Join(t.TempDir(), "local.db")
+	c.Listen = "127.0.0.1:0"
+	c.WaterID = "28-000000000001"
+	c.W1Root = t.TempDir()
+	c.I2CBus = filepath.Join(t.TempDir(), "missing-bus")
+	c.ShellyURL = srv.URL
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	if err := Run(ctx, c, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
+		t.Fatalf("local runtime required remote configuration: %v", err)
+	}
+	db, err := store.Open(c.Database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	stats, err := db.Stats(context.Background())
+	if err != nil || stats.Count != 0 {
+		t.Fatalf("local runtime created remote backlog: %+v %v", stats, err)
+	}
+	reading, err := db.Latest(context.Background(), "power_w", true)
+	if err != nil || !reading.Metric.Valid() {
+		t.Fatalf("local runtime failed to persist acquisition: %+v %v", reading, err)
+	}
+}
+
+func TestShellyDisabledStartsNoPowerWorker(t *testing.T) {
+	var calls atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1); io.WriteString(w, `{}`) }))
+	defer srv.Close()
+	c := config.Defaults()
+	c.Device = "aquarium-1"
+	c.UploadEnabled = false
+	c.ShellyEnabled = false
+	c.ShellyURL = srv.URL
+	c.Database = filepath.Join(t.TempDir(), "local.db")
+	c.Listen = "127.0.0.1:0"
+	c.WaterID = "28-000000000001"
+	c.W1Root = t.TempDir()
+	c.I2CBus = filepath.Join(t.TempDir(), "missing-bus")
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	if err := Run(ctx, c, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 0 {
+		t.Fatal("disabled Shelly was polled")
+	}
+}

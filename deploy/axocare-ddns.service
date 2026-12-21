@@ -1,0 +1,19 @@
+[Unit]
+Description=Update the Axocare DNS-only public IPv4 record
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=axocare-ddns
+Group=axocare-ddns
+ExecStart=/usr/bin/python3 /usr/local/libexec/axocare-ddns.py --config /etc/axocare/ddns.json
+TimeoutStartSec=45s
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+UMask=0077

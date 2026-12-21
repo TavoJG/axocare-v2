@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/TavoJG/axocare-v2/internal/acquire"
+	"github.com/TavoJG/axocare-v2/internal/alerts"
 	"github.com/TavoJG/axocare-v2/internal/config"
 	"github.com/TavoJG/axocare-v2/internal/diagnostics"
 	"github.com/TavoJG/axocare-v2/internal/model"
@@ -48,7 +49,7 @@ func (a *App) save(ctx context.Context, v model.Sample, now time.Time) {
 	a.Status.Complete(v, now)
 	writeCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	e := a.Store.Save(writeCtx, v, now)
+	e := a.Store.SaveWithQueue(writeCtx, v, now, a.Config.UploadEnabled)
 	a.Status.Storage(e == nil)
 	if e != nil {
 		a.Log.Error("sample persistence failed", "kind", v.Kind)
@@ -135,8 +136,11 @@ func (a *App) maintenance(ctx context.Context) {
 			return
 		case now := <-tick.C:
 			mc, cancel := context.WithTimeout(ctx, 6*time.Second)
-			p, e := a.Store.Maintain(mc, a.Config.Database, store.Budgets{Retention: a.Config.Retention, QueueBytes: a.Config.QueueBytes, DatabaseBytes: a.Config.DatabaseBytes, ReserveBytes: a.Config.ReserveBytes}, now)
+			p, e := a.Store.Maintain(mc, a.Config.Database, store.Budgets{PreserveQueue: !a.Config.UploadEnabled, Retention: a.Config.Retention, QueueBytes: a.Config.QueueBytes, DatabaseBytes: a.Config.DatabaseBytes, ReserveBytes: a.Config.ReserveBytes}, now)
 			cancel()
+			if stats, err := a.Store.Stats(ctx); err == nil {
+				a.Status.Stats(stats)
+			}
 			a.Status.Pressure(p.Warning || p.Critical)
 			if e != nil {
 				a.Status.Storage(false)
@@ -161,9 +165,20 @@ func (a *App) clock(ctx context.Context) {
 	}
 }
 func Run(ctx context.Context, c config.Config, log *slog.Logger) error {
-	token, e := config.ReadToken(c.TokenFile)
-	if e != nil {
-		return e
+	var token string
+	var e error
+	if c.UploadEnabled {
+		token, e = config.ReadToken(c.TokenFile)
+		if e != nil {
+			return e
+		}
+	}
+	var credentials alerts.Credentials
+	if c.AlertsEnabled {
+		credentials, e = alerts.ReadCredentials(c.PushoverFile)
+		if e != nil {
+			return e
+		}
 	}
 	if e = os.MkdirAll(filepath.Dir(c.Database), 0700); e != nil {
 		return e
@@ -178,6 +193,7 @@ func Run(ctx context.Context, c config.Config, log *slog.Logger) error {
 	}
 	start := time.Now()
 	state := status.New(model.ID(), start)
+	state.SetPowerDisabled(!c.ShellyEnabled)
 	water := acquire.Water{Root: c.W1Root, ID: c.WaterID}
 	ambient := &acquire.Ambient{Bus: &acquire.LinuxBus{Path: c.I2CBus}, AHTAddress: c.AHTAddress, BMPAddress: c.BMPAddress}
 	a := &App{Config: c, Store: db, Status: state, Water: &acquire.Bounded[model.Metric]{Read: water.Read}, Ambient: &acquire.Bounded[map[string]model.Metric]{Read: ambient.Read}, Shelly: acquire.NewShelly(c.ShellyURL), Log: log}
@@ -186,13 +202,55 @@ func Run(ctx context.Context, c config.Config, log *slog.Logger) error {
 		return e
 	}
 	defer listener.Close()
-	api := &diagnostics.API{Store: db, Status: state}
+	engine := &alerts.Engine{Store: db}
+	api := &diagnostics.API{Store: db, Status: state, Alerts: engine}
 	server := &http.Server{Handler: api.Handler(), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 3 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192}
 	sender := &syncer.Sender{Store: db, Status: state, URL: c.UploadURL, Device: c.Device, Token: token, Interval: c.UploadInterval, Client: syncer.Client(), Log: log}
 	workerCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var wg sync.WaitGroup
-	for _, work := range []func(context.Context){a.clock, a.sensors, a.power, a.maintenance, sender.Run} {
+	workers := []func(context.Context){a.clock, a.sensors, a.maintenance}
+	if c.ShellyEnabled {
+		workers = append(workers, a.power)
+	}
+	if c.UploadEnabled {
+		workers = append(workers, sender.Run)
+	}
+	if c.AlertsEnabled {
+		workers = append(workers, func(ctx context.Context) {
+			tick := time.NewTicker(5 * time.Second)
+			defer tick.Stop()
+			for {
+				now := time.Now()
+				evaluateCtx, stop := context.WithTimeout(ctx, 3*time.Second)
+				err := engine.Tick(evaluateCtx, now, state.Snapshot(now))
+				stop()
+				if err != nil && ctx.Err() == nil {
+					log.Error("local alert evaluation failed")
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-tick.C:
+				}
+			}
+		}, func(ctx context.Context) {
+			delivery := &alerts.Sender{Engine: engine, Credentials: credentials}
+			tick := time.NewTicker(5 * time.Second)
+			defer tick.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case now := <-tick.C:
+					if err := delivery.Deliver(ctx, now, state.Snapshot(now)); err != nil && ctx.Err() == nil {
+						log.Warn("notification delivery pending")
+					}
+				}
+			}
+		})
+	}
+	for _, work := range workers {
 		wg.Add(1)
 		go func(work func(context.Context)) { defer wg.Done(); work(workerCtx) }(work)
 	}

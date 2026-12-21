@@ -1,15 +1,15 @@
 # Sensor Wiring and Verification
 
 This guide connects the DS18B20 water probe and the combined AHT20/BMP280 ambient
-module to the Raspberry Pi Zero W 1.1. It matches `deploy/pi.example.yaml` and the
+module to the Raspberry Pi 4 Model B. It matches `deploy/pi.example.yaml` and the
 existing service. The pin assignments are planned; record the actual board,
 probe identity, addresses, and commissioning results before accepting hardware.
 
 ## Identify the connections
 
 Shut down the Pi and disconnect its power, including UPS-backed power, before
-changing wiring. Some Zero W boards have an unpopulated 40-pin header; fit a
-proper header rather than inserting loose wires into the holes.
+changing wiring. Verify the Pi 4 header orientation and secure connectors before powering the
+installation.
 
 The numbers below are **physical header pin numbers**. BCM numbers identify GPIO
 signals and are different: physical pin 7 is BCM4. Confirm the pin-1 marker and

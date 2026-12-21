@@ -2,22 +2,36 @@ manifest_version: 1
 runtime:
   go: 1.27.3
   goos: linux
-  goarch: arm
-  goarm: '6'
+  goarch: arm64
   cgo_enabled: true
   sqlite_driver: github.com/mattn/go-sqlite3@v1.14.32
   yaml: gopkg.in/yaml.v3@v3.0.1
-  c_flags: -march=armv6 -mfpu=vfp -mfloat-abi=hard
+  c_flags: -march=armv8-a
 commissioning:
-  status: pending-real-pi
-  os_family: Raspberry Pi OS Lite 32-bit
+  status: partial-real-pi
+  os_family: Raspberry Pi OS 64-bit, Debian 13.8 trixie
   os_image_url: null
   os_image_sha256: null
   cross_compiler_version: null
   cross_compiler_sha256: null
   sysroot_sha256: null
-  sqlite_smoke_result: pending
-  sensor_acceptance: pending
+  sqlite_smoke_result: passed-real-pi
+  sensor_acceptance: partial-water-and-ambient
   soak_24h: pending
 # Populate immutable OS/toolchain identities from the actual verified artifacts.
 # Null commissioning fields block a production release; do not invent hashes.
+  camera_acceptance: partial-real-usb-hls-single-viewer
+  public_https_acceptance: passed-real-pi-owner-confirmed-external
+  pushover_acceptance: partial-owner-confirmed-setup-test
+  ddns_acceptance: passed-real-pi-unchanged-record
+  backup_restore_acceptance: pending
+native_build:
+  host: dedicated-pi
+  board: Raspberry Pi 4 Model B Rev 1.5
+  go_archive: go1.27.3.linux-arm64.tar.gz
+  go_archive_sha256: a06e99309dbcbdca1a8ccd2282c3ee146e55930886e26b4f1193269587165f49
+  compiler: gcc (Debian 14.2.0-19) 14.2.0
+  source_archive_sha256: 890a93102e6e95ec455c885e7c3c4d411b58292a731285114611d220cebe19e5
+  pi_binary_sha256: 5a5dd7b74ff4f90884506a9a609e5fa242d8cb4b784206b1f05ad2a7ab8330b4
+  camera_binary_sha256: 3bdb11d9d9c5cecc6a622c8c8e2e151a6653633d82bf3bd57f8bd63db7dddf0e
+  component_tests: passed-real-pi

@@ -8,6 +8,7 @@ import (
 )
 
 type Budgets struct {
+	PreserveQueue                           bool
 	Retention                               time.Duration
 	QueueBytes, DatabaseBytes, ReserveBytes int64
 }
@@ -69,6 +70,14 @@ func (s *Store) Maintain(ctx context.Context, path string, b Budgets, now time.T
 		where = "queued=1"
 		args = nil
 	}
+	if b.PreserveQueue {
+		if where == "queued=1" {
+			where = "0"
+			args = nil
+		} else {
+			where = "(" + where + ") AND queued=0"
+		}
+	}
 	rows, e := tx.QueryContext(ctx, `SELECT id,bytes,created,queued FROM samples WHERE `+where+` ORDER BY created,rowid LIMIT 500`, args...)
 
 	if e != nil {
@@ -115,6 +124,12 @@ func (s *Store) Maintain(ctx context.Context, path string, b Budgets, now time.T
 		return p, e
 	}
 	if _, e = tx.ExecContext(ctx, `DELETE FROM batches WHERE id IN(SELECT id FROM batches WHERE created<? AND NOT EXISTS(SELECT 1 FROM outbound WHERE batch_id=batches.id) LIMIT 500)`, now.Add(-b.Retention).UnixMilli()); e != nil {
+		return p, e
+	}
+	if _, e = tx.ExecContext(ctx, `DELETE FROM summaries WHERE bucket<?`, now.Add(-365*24*time.Hour).Unix()); e != nil {
+		return p, e
+	}
+	if _, e = tx.ExecContext(ctx, `DELETE FROM energy_intervals WHERE end<?`, now.Add(-365*24*time.Hour).UnixNano()); e != nil {
 		return p, e
 	}
 	if e = tx.Commit(); e != nil {

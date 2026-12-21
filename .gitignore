@@ -4,3 +4,18 @@
 *.db-shm
 *.db-wal
 *.token
+
+__pycache__/
+
+# Installation-specific credentials, configuration and commissioning notes.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+pushover.json
+ddns.json
+pi.yaml
+camera.yaml
+/deploy/local/
+/docs/private/

@@ -100,24 +100,42 @@ func (s *Store) migrate(ctx context.Context) error {
 	if _, e = tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, checksum TEXT NOT NULL, applied_at TEXT NOT NULL)`); e != nil {
 		return e
 	}
-	var version int
-	var checksum string
-	e = tx.QueryRowContext(ctx, `SELECT version,checksum FROM schema_migrations ORDER BY version DESC LIMIT 1`).Scan(&version, &checksum)
-	want := fmt.Sprintf("%x", sha256.Sum256([]byte(schema)))
-	if e != nil && e != sql.ErrNoRows {
+	migrations := []string{schema, localSchema}
+	rows, e := tx.QueryContext(ctx, `SELECT version,checksum FROM schema_migrations ORDER BY version`)
+	if e != nil {
 		return e
 	}
-	if version > 1 {
-		return errors.New("database schema is newer than this application")
-	}
-	if version == 1 && checksum != want {
-		return errors.New("migration checksum mismatch")
-	}
-	if version == 0 {
-		if _, e = tx.ExecContext(ctx, schema); e != nil {
+	applied := map[int]string{}
+	for rows.Next() {
+		var n int
+		var hash string
+		if e = rows.Scan(&n, &hash); e != nil {
+			rows.Close()
 			return e
 		}
-		if _, e = tx.ExecContext(ctx, `INSERT INTO schema_migrations VALUES(1,?,?)`, want, time.Now().UTC().Format(time.RFC3339Nano)); e != nil {
+		applied[n] = hash
+	}
+	e = rows.Err()
+	rows.Close()
+	if e != nil {
+		return e
+	}
+	for n, hash := range applied {
+		if n < 1 || n > len(migrations) {
+			return errors.New("database schema is newer than this application")
+		}
+		if hash != fmt.Sprintf("%x", sha256.Sum256([]byte(migrations[n-1]))) {
+			return errors.New("migration checksum mismatch")
+		}
+	}
+	for i, migration := range migrations {
+		if _, ok := applied[i+1]; ok {
+			continue
+		}
+		if _, e = tx.ExecContext(ctx, migration); e != nil {
+			return e
+		}
+		if _, e = tx.ExecContext(ctx, `INSERT INTO schema_migrations VALUES(?,?,?)`, i+1, fmt.Sprintf("%x", sha256.Sum256([]byte(migration))), time.Now().UTC().Format(time.RFC3339Nano)); e != nil {
 			return e
 		}
 	}
@@ -159,6 +177,11 @@ func observed(t *time.Time) any {
 	return t.UnixNano()
 }
 func (s *Store) Save(ctx context.Context, v model.Sample, now time.Time) error {
+	return s.SaveWithQueue(ctx, v, now, true)
+}
+
+// SaveWithQueue preserves history without creating remote backlog in local-only mode.
+func (s *Store) SaveWithQueue(ctx context.Context, v model.Sample, now time.Time, enqueue bool) error {
 	if v.ID == "" || v.Boot == "" || v.Sequence < 0 || v.Uptime < 0 {
 		return errors.New("invalid sample identity")
 	}
@@ -208,7 +231,7 @@ func (s *Store) Save(ctx context.Context, v model.Sample, now time.Time) error {
 			}
 		}
 	}
-	if _, e = tx.ExecContext(ctx, `INSERT INTO samples(id,kind,boot,sequence,observed,uptime,created,payload,bytes,epoch) VALUES(?,?,?,?,?,?,?,?,?,?)`, v.ID, v.Kind, v.Boot, v.Sequence, observed(v.Observed), v.Uptime, now.UnixMilli(), payload, len(payload), epoch); e != nil {
+	if _, e = tx.ExecContext(ctx, `INSERT INTO samples(id,kind,boot,sequence,observed,uptime,created,payload,bytes,epoch,queued) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, v.ID, v.Kind, v.Boot, v.Sequence, observed(v.Observed), v.Uptime, now.UnixMilli(), payload, len(payload), epoch, enqueue); e != nil {
 		return e
 	}
 	for _, n := range names {
@@ -217,7 +240,12 @@ func (s *Store) Save(ctx context.Context, v model.Sample, now time.Time) error {
 			return e
 		}
 	}
-	if _, e = tx.ExecContext(ctx, `INSERT INTO outbound(sample_id,bytes) VALUES(?,?)`, v.ID, len(payload)); e != nil {
+	if enqueue {
+		if _, e = tx.ExecContext(ctx, `INSERT INTO outbound(sample_id,bytes) VALUES(?,?)`, v.ID, len(payload)); e != nil {
+			return e
+		}
+	}
+	if e = addSummaries(ctx, tx, v, epoch); e != nil {
 		return e
 	}
 	return tx.Commit()

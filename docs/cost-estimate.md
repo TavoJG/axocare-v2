@@ -2,11 +2,13 @@
 
 Estimated on 2026-12-18. Currency: USD, before tax.
 
-Decision update: DigitalOcean, nginx, Let's Encrypt, and `axocare.example.com` are
-selected. Provider backups are excluded; the development server will run a weekly cron
-job to back up the VPS database. The engineering default is a 1 GiB VPS and a
-100 GiB/month camera payload budget. AWS
-figures below preserve the comparison and are not an implementation target.
+Current decision: Pi-hosted dashboard and video through DDNS/direct HTTPS, with
+local Pushover alerts. AWS monitoring is on standby and no Axocare VPS is required.
+Current hosting has no new AWS/VPS charge; domain, Pi electricity/storage, ISP
+costs and any Pushover licensing remain. The tables below retain the previous
+remote-history comparison as reference, not the selected deployment estimate.
+A future minimal AWS monitor without remote historical browsing has a separate
+preliminary USD 1–2/month allowance, to be recalculated if resumed.
 
 ## Planning result
 
@@ -109,8 +111,8 @@ No separate database, broker, or CDN is required in this VPS candidate. The
 estimate assumes history is kept within the Droplet's included disk and traffic
 stays within its included transfer.
 
-The owner subsequently selected an anonymously readable dashboard with throttling
-and confirmed an existing Cloudflare-managed domain, `example.com`. Domain renewal
+This comparison assumes an anonymously readable dashboard with throttling
+and an existing Cloudflare-managed domain. Domain renewal
 remains an existing expense. nginx, Let's Encrypt, and ordinary Cloudflare proxying
 do not require adding a paid application hosting service to this design. Verify
 the existing Cloudflare plan; paid rules or add-ons are not included.

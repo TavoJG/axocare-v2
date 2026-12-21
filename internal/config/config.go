@@ -27,7 +27,12 @@ type Config struct {
 	I2CBus         string        `yaml:"i2c_bus"`
 	AHTAddress     uint16        `yaml:"aht_address"`
 	BMPAddress     uint16        `yaml:"bmp_address"`
+	ShellyEnabled  bool          `yaml:"shelly_enabled"`
 	ShellyURL      string        `yaml:"shelly_url"`
+	UploadEnabled  bool          `yaml:"upload_enabled"`
+	PublicOrigin   string        `yaml:"public_origin"`
+	PushoverFile   string        `yaml:"pushover_file"`
+	AlertsEnabled  bool          `yaml:"alerts_enabled"`
 	UploadURL      string        `yaml:"upload_url"`
 	TokenFile      string        `yaml:"token_file"`
 	SensorInterval time.Duration `yaml:"sensor_interval"`
@@ -41,7 +46,7 @@ type Config struct {
 }
 
 func Defaults() Config {
-	return Config{Version: 1, Listen: "127.0.0.1:8080", W1Root: "/sys/bus/w1/devices", I2CBus: "/dev/i2c-1", AHTAddress: 0x38, BMPAddress: 0x77, SensorInterval: 10 * time.Second, PowerInterval: 5 * time.Second, EnergyInterval: time.Minute, UploadInterval: 30 * time.Second, Retention: 30 * 24 * time.Hour, QueueBytes: 2 << 30, DatabaseBytes: 8 << 30, ReserveBytes: 2 << 30}
+	return Config{Version: 1, UploadEnabled: true, ShellyEnabled: true, PublicOrigin: "https://axocare.example.com", Listen: "127.0.0.1:8080", W1Root: "/sys/bus/w1/devices", I2CBus: "/dev/i2c-1", AHTAddress: 0x38, BMPAddress: 0x77, SensorInterval: 10 * time.Second, PowerInterval: 5 * time.Second, EnergyInterval: time.Minute, UploadInterval: 30 * time.Second, Retention: 30 * 24 * time.Hour, QueueBytes: 2 << 30, DatabaseBytes: 8 << 30, ReserveBytes: 2 << 30}
 }
 func Load(path string) (Config, error) {
 	b, e := os.ReadFile(path)
@@ -70,10 +75,20 @@ func (c Config) Validate() error {
 	if !regexp.MustCompile(`^28-[0-9a-f]{12}$`).MatchString(c.WaterID) {
 		return errors.New("water_id must be an explicit 28- DS18B20 identity")
 	}
-	for _, p := range []string{c.Database, c.TokenFile, c.W1Root, c.I2CBus} {
+	for _, p := range []string{c.Database, c.W1Root, c.I2CBus} {
 		if !filepath.IsAbs(p) {
 			return errors.New("database, credential, and device paths must be absolute")
 		}
+	}
+	if c.UploadEnabled && !filepath.IsAbs(c.TokenFile) {
+		return errors.New("upload token_file must be absolute")
+	}
+	if c.AlertsEnabled && !filepath.IsAbs(c.PushoverFile) {
+		return errors.New("pushover_file must be absolute")
+	}
+	u, originErr := url.Parse(c.PublicOrigin)
+	if originErr != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "" {
+		return errors.New("public_origin must be an HTTPS origin")
 	}
 	if c.AHTAddress != 0x38 || (c.BMPAddress != 0x76 && c.BMPAddress != 0x77) {
 		return errors.New("unsupported I2C address")
@@ -93,6 +108,9 @@ func (c Config) Validate() error {
 		raw    string
 		remote bool
 	}{{c.ShellyURL, false}, {c.UploadURL, true}} {
+		if (v.remote && !c.UploadEnabled) || (!v.remote && !c.ShellyEnabled) {
+			continue
+		}
 		u, e := url.Parse(v.raw)
 		if e != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 			return errors.New("invalid service URL")

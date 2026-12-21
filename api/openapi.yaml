@@ -1,16 +1,17 @@
 openapi: 3.0.3
 info:
   title: Axocare V2 API
-  version: 1.0.0
+  version: 1.1.0
   description: |
-    Shared contract for Pi diagnostics and planned VPS operations. Public reads and
-    anonymous camera viewing share the VPS origin. Device operations require
-    an opaque bearer credential. Internal health is loopback-only.
+    Pi-hosted public dashboard, local incidents and anonymous USB HLS viewing.
+    The dedicated Pi evaluates alerts and sends Pushover notifications.
+    AWS/device ingestion is deferred and not served in local-only mode.
+    Camera capabilities are private cookies; internal health is loopback-only.
     See docs/data-model.md, docs/alerts.md and docs/camera.md for cross-field,
     temporal, retention, persistence and resource constraints.
 servers:
   - url: https://axocare.example.com
-    description: VPS behind nginx; Cloudflare DNS-only
+    description: Dedicated Pi 4 behind nginx; DDNS with Cloudflare DNS-only
 security: []
 tags:
   - name: Measurements
@@ -18,6 +19,35 @@ tags:
   - name: Camera
   - name: Internal
 paths:
+  /:
+    get:
+      operationId: getDashboard
+      tags: [Measurements]
+      summary: Read the local static dashboard
+      responses:
+        '200':
+          description: Dashboard HTML, without credentials
+          content:
+            text/html:
+              schema:
+                type: string
+  /assets/{asset}:
+    get:
+      operationId: getDashboardAsset
+      tags: [Measurements]
+      summary: Read an embedded dashboard asset
+      parameters:
+        - name: asset
+          in: path
+          required: true
+          schema:
+            type: string
+            maxLength: 80
+      responses:
+        '200':
+          description: Versioned dashboard JavaScript or CSS
+        '404':
+          description: Unknown asset
   /api/v1/current:
     get:
       operationId: getCurrent
@@ -30,7 +60,7 @@ paths:
       description: |
         Anonymous reads. Never label the last good reading as newly observed.
         If no valid reading exists, value and observation time are null.
-        Pi responses use its local store; VPS responses use its own store.
+        Responses use the authoritative local Pi store.
         On Pi, water/ambient values are stale after 20s and instantaneous power
         after 15s. Energy counters are sampled every minute and stale after 120s.
         A failed latest attempt makes a previous good value stale immediately.
@@ -39,6 +69,9 @@ paths:
         Pi starts with installation_status=starting until acquisition completes;
         invalid/stale metrics, uncertain clock, upload suspension, storage pressure,
         or unwritable storage make it degraded. Chiller activity remains unknown.
+        power_monitoring_enabled=false means Shelly acquisition is intentionally
+        disabled: power metrics are unavailable and do not degrade installation
+        health or generate missing-Shelly alerts. Retained history is preserved.
       responses:
         '200':
           description: Current values, including unavailable and stale states
@@ -58,14 +91,19 @@ paths:
       servers:
         - url: https://axocare.example.com
         - url: http://127.0.0.1:8080
-          description: Pi supports only its retained raw data
+          description: Pi raw data and retained minute summaries
       description: |
         Interval is [from,to). Maximum 2000 points, no unbounded exports.
         Explicit span limits: raw 2h, 1m 1d, 15m 14d, 1h 83d, 1d 365d.
-        Raw retention is 30d and VPS minute summaries are retained for 365d.
-        Auto chooses the finest available fitting resolution. A Pi request for
-        a resolution requiring absent summaries returns 422. Pi auto supports raw
-        only within its raw bounds. Pi raw points represent individual attempts:
+        Raw retention is 30d and Pi minute summaries are retained for 365d.
+        Auto chooses the finest resolution fitting both span and point limits.
+        Aggregate queries include only complete UTC minute buckets within the
+        requested interval. Missing buckets are null with zero coverage.
+        Values are weighted by valid sample counts; energy is summed across
+        valid counter intervals, never across resets, boot changes or gaps over 90s.
+        An energy interval contributes only when fully contained in its output
+        bucket; crossing intervals remain unknown at finer resolutions instead
+        of inventing a per-minute distribution. Pi raw points represent individual attempts:
         invalid values are null with count=0 and coverage=0; valid values have
         count=1 and coverage=1. Energy delta points require two valid counters
         from the same epoch and a gap no longer than 90s; larger intervals are
@@ -113,7 +151,11 @@ paths:
     get:
       operationId: listPublicIncidents
       tags: [Measurements]
-      summary: Read sanitized incident history
+      summary: Read sanitized local incident history
+      description: |
+        Pi-local firing/resolved incidents only; no provider credentials,
+        notification payloads, internal health or administration fields.
+        Installation silence is not detected without the deferred AWS monitor.
       parameters:
         - name: limit
           in: query
@@ -140,7 +182,9 @@ paths:
     post:
       operationId: ingestTelemetry
       tags: [Ingestion]
-      summary: Durably accept an immutable authenticated batch
+      summary: Deferred AWS receiver; not implemented by the Pi
+      deprecated: true
+      x-implementation: deferred-aws
       security:
         - DeviceToken: []
       x-max-body-bytes: 262144
@@ -324,7 +368,9 @@ paths:
     get:
       operationId: getCameraDemand
       tags: [Camera]
-      summary: Read short-lived capture demand from the VPS
+      summary: Obsolete remote demand; capture demand is local
+      deprecated: true
+      x-implementation: deferred-remote-camera
       security:
         - DeviceToken: []
       description: |
@@ -348,7 +394,9 @@ paths:
     put:
       operationId: uploadCameraStream
       tags: [Camera]
-      summary: Upload one shared H.264 elementary stream for current demand
+      summary: Obsolete remote upload; HLS is produced locally
+      deprecated: true
+      x-implementation: deferred-remote-camera
       security:
         - DeviceToken: []
       parameters:
@@ -706,7 +754,7 @@ components:
     Current:
       type: object
       additionalProperties: false
-      required: [server_time, installation_status, water_temperature_c, room_temperature_c, room_humidity_percent, room_pressure_hpa, power_w, current_a, voltage_v, energy_total_wh, chiller_activity]
+      required: [server_time, installation_status, water_temperature_c, room_temperature_c, room_humidity_percent, room_pressure_hpa, power_w, current_a, voltage_v, energy_total_wh, chiller_activity, power_monitoring_enabled]
       properties:
         server_time:
           type: string
@@ -714,6 +762,9 @@ components:
         installation_status:
           type: string
           enum: [ok, degraded, offline, starting]
+        power_monitoring_enabled:
+          type: boolean
+          description: Whether Shelly acquisition and missing-Shelly alerts are enabled
         water_temperature_c:
           $ref: '#/components/schemas/PublicValue'
         room_temperature_c:

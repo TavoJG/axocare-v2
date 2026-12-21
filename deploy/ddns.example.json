@@ -1,0 +1,6 @@
+{
+  "zone_id": "REPLACE_WITH_CLOUDFLARE_ZONE_ID",
+  "record_id": "REPLACE_WITH_EXISTING_A_RECORD_ID",
+  "hostname": "axocare.example.com",
+  "token_file": "/etc/axocare/ddns.token"
+}

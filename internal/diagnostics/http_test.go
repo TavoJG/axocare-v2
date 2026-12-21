@@ -79,10 +79,10 @@ func TestHistoryBoundsAndPrivateHealth(t *testing.T) {
 		t.Fatal(w.Body)
 	}
 	q.Set("resolution", "1m")
-	if w := request(a, "/api/v1/history?"+q.Encode(), "127.0.0.1:1"); w.Code != 422 {
-		t.Fatal("unsupported summary accepted")
+	if w := request(a, "/api/v1/history?"+q.Encode(), "127.0.0.1:1"); w.Code != 200 {
+		t.Fatal("summary query rejected")
 	}
-	q.Del("resolution")
+	q.Set("resolution", "raw")
 	q.Set("from", now.Add(-3*time.Hour).Format(time.RFC3339))
 	if w := request(a, "/api/v1/history?"+q.Encode(), "127.0.0.1:1"); w.Code != 422 {
 		t.Fatal("oversized range accepted")
@@ -106,5 +106,31 @@ func TestReadFailureDoesNotHideHealth(t *testing.T) {
 	}
 	if w := request(a, "/internal/health", "127.0.0.1:1"); w.Code != 200 {
 		t.Fatal("health depends on database")
+	}
+}
+
+func TestDisabledPowerIsExplicitAndUnavailable(t *testing.T) {
+	a, now := setup(t)
+	a.Status.SetPowerDisabled(true)
+	metrics := map[string]model.Metric{}
+	for _, name := range model.SensorMetrics {
+		metrics[name] = model.Number(18)
+	}
+	value := model.Sample{ID: model.ID(), Boot: "boot", Sequence: 1, Kind: "sensor", Uptime: 60000, Observed: &now, Calibration: model.Calibration, Metrics: metrics}
+	if err := a.Store.SaveWithQueue(context.Background(), value, now, false); err != nil {
+		t.Fatal(err)
+	}
+	a.Status.Complete(value, now)
+	w := request(a, "/api/v1/current", "127.0.0.1:1")
+	var result struct {
+		Enabled bool              `json:"power_monitoring_enabled"`
+		State   string            `json:"installation_status"`
+		Power   model.PublicValue `json:"power_w"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != 200 || result.Enabled || result.State != "ok" || result.Power.Status != "unavailable" || result.Power.Value != nil {
+		t.Fatalf("disabled power response wrong: %s", w.Body)
 	}
 }

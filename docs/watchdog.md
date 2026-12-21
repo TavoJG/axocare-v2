@@ -1,5 +1,10 @@
 # Independent Monitor Watchdog
 
+Current adaptation: AWS external monitoring is on standby and no Axocare VPS is
+required. The Pi sends local Pushover notifications; a Pi or internet failure has
+no independent notification. The previous VPS watchdog discussion below is
+reference only. See the [current external-monitoring TODO](external-monitoring.md#todo-resume-aws-external-monitoring).
+
 Status: Deferred by the owner. Do not deploy an independent VPS watchdog in V1.
 
 The design accepts that a failed VPS/evaluator cannot reliably notify about its

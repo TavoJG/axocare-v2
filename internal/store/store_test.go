@@ -122,7 +122,7 @@ func TestRestartPreservesImmutableBatch(t *testing.T) {
 	}
 }
 func TestNewerOrModifiedSchemaRejected(t *testing.T) {
-	for _, statement := range []string{`UPDATE schema_migrations SET version=2`, `UPDATE schema_migrations SET checksum='wrong'`} {
+	for _, statement := range []string{`UPDATE schema_migrations SET version=99 WHERE version=2`, `UPDATE schema_migrations SET checksum='wrong'`} {
 		t.Run(statement, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "pi.db")
 			s, e := Open(path)
