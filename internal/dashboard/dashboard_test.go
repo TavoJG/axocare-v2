@@ -7,7 +7,7 @@ import (
 )
 
 func TestEmbeddedDashboardAndAssets(t *testing.T) {
-	for _, path := range []string{"/", "/assets/app.js", "/assets/app.css", "/assets/hls.light.min.js"} {
+	for _, path := range []string{"/", "/assets/app.js", "/assets/preferences.js", "/assets/app.css", "/assets/hls.light.min.js"} {
 		w := httptest.NewRecorder()
 		Handler().ServeHTTP(w, httptest.NewRequest("GET", path, nil))
 		if w.Code != 200 || w.Body.Len() == 0 {

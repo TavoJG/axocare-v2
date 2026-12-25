@@ -4,10 +4,10 @@ const vm=require('node:vm');
 const fs=require('node:fs');
 const path=require('node:path');
 
-function fixture({powerEnabled=true,historyPoints,historyFailure,historyResponse}={}){
+function fixture({powerEnabled=true,historyPoints,historyFailure,historyResponse,preferences={},storageBlocked=false}={}){
   const elements=new Map(), timers=[], requests=[], events=new Map();
   function element(tag='div') {return {tag,textContent:'',value:'24',children:[],style:{},disabled:false,paused:false,classList:{toggle(){},add(){}},setAttribute(key,value){this[key]=value;},replaceChildren(...nodes){this.children=nodes;},append(...nodes){this.children.push(...nodes);},addEventListener(name,callback){this[name]=callback;},pause(){this.paused=true;},load(){},removeAttribute(){},canPlayType(){return '';}};}
-  const document={hidden:false,getElementById(id){if(!elements.has(id)){elements.set(id,element());if(id.endsWith('-min')||id.endsWith('-max'))elements.get(id).value='';}return elements.get(id);},createElement:element,createElementNS(_,tag){return element(tag);},addEventListener(name,callback){events.set(name,callback);}};
+  const document={documentElement:element('html'),hidden:false,getElementById(id){if(!elements.has(id)){elements.set(id,element());if(id.endsWith('-min')||id.endsWith('-max'))elements.get(id).value='';}return elements.get(id);},createElement:element,createElementNS(_,tag){return element(tag);},addEventListener(name,callback){events.set(name,callback);}};
   let offline=false;
   const now=Date.now();
   const metric={value:18.4,status:'ok',age_s:4,observed_at:new Date(now-4000).toISOString()};
@@ -28,9 +28,12 @@ function fixture({powerEnabled=true,historyPoints,historyFailure,historyResponse
     else throw Error('unexpected request');
     return {ok:true,status:options.method==='DELETE'?204:200,json:async()=>data};
   };
-  const context={document,window:{addEventListener(){}},fetch,URLSearchParams,Date,console,setInterval(callback){timers.push(callback);return timers.length;},clearInterval(){},setTimeout(){return 1;},clearTimeout(){}};
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../internal/dashboard/assets/app.js'),'utf8'),context);
-  return {elements,document,timers,requests,events,setOffline(){offline=true;}};
+  const storage=new Map(Object.entries(preferences));
+  const window={addEventListener(){},localStorage:{getItem(key){if(storageBlocked)throw Error('storage blocked');return storage.get(key)??null;},setItem(key,value){if(storageBlocked)throw Error('storage blocked');storage.set(key,value);}}};
+  const context={document,window,fetch,URLSearchParams,Date,console,setInterval(callback){timers.push(callback);return timers.length;},clearInterval(){},setTimeout(){return 1;},clearTimeout(){}};
+  vm.createContext(context);
+  for(const file of ['preferences.js','app.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../internal/dashboard/assets',file),'utf8'),context);
+  return {elements,document,timers,requests,events,storage,setOffline(){offline=true;}};
 }
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 
@@ -176,4 +179,101 @@ test('embedded page supplies every dashboard element with unique IDs',async()=>{
   const ids=[...html.matchAll(/\bid="([^"]+)"/g)].map(match=>match[1]);
   assert.equal(new Set(ids).size,ids.length);
   for(const id of f.elements.keys())assert.ok(ids.includes(id),`Missing element: ${id}`);
+});
+
+function changePreference(f,id,value){f.elements.get(id).value=value;f.elements.get(id).change();}
+
+test('appearance defaults to system and saves explicit dark and light overrides',async()=>{
+  const f=fixture();await flush();
+  assert.equal(f.elements.get('theme').value,'system');
+  assert.equal(f.document.documentElement['data-theme'],'system');
+  for(const theme of ['dark','light','system']){
+    changePreference(f,'theme',theme);
+    assert.equal(f.document.documentElement['data-theme'],theme);
+    assert.equal(f.storage.get('axocare.theme'),theme);
+  }
+});
+
+test('stored preferences apply at startup and invalid values fall back to defaults',async()=>{
+  const saved=fixture({preferences:{'axocare.theme':'dark','axocare.temperatureUnit':'f'}});await flush();
+  assert.equal(saved.document.documentElement['data-theme'],'dark');
+  assert.equal(saved.elements.get('temperature-unit').value,'f');
+  assert.equal(saved.elements.get('water-value').textContent,'65.1');
+  assert.equal(saved.elements.get('water-unit').textContent,'°F');
+  const invalid=fixture({preferences:{'axocare.theme':'invalid','axocare.temperatureUnit':'kelvin'}});await flush();
+  assert.equal(invalid.document.documentElement['data-theme'],'system');
+  assert.equal(invalid.elements.get('temperature-unit').value,'c');
+  assert.equal(invalid.elements.get('water-value').textContent,'18.4');
+});
+
+test('blocked browser storage does not prevent appearance or unit changes',async()=>{
+  const f=fixture({storageBlocked:true});await flush();
+  changePreference(f,'theme','dark');changePreference(f,'temperature-unit','f');
+  assert.equal(f.document.documentElement['data-theme'],'dark');
+  assert.equal(f.elements.get('room-value').textContent,'65.1');
+  assert.equal(f.elements.get('connection').textContent,'Monitoring');
+});
+
+test('Fahrenheit converts current readings, history and alert labels without fetching',async()=>{
+  const f=fixture();await flush();
+  const requestCount=f.requests.length,humidity=chartSVG(f,'humidity-chart');
+  changePreference(f,'temperature-unit','f');
+  for(const prefix of ['water','room']){
+    assert.equal(f.elements.get(`${prefix}-value`).textContent,'65.1');
+    assert.equal(f.elements.get(`${prefix}-unit`).textContent,'°F');
+    assert.equal(f.elements.get(`${prefix}-axis-unit`).textContent,'Vertical axis (°F)');
+    assert.equal(f.elements.get(`${prefix}-history-unit`).textContent,'°F · Local time');
+  }
+  assert.equal(f.elements.get('humidity-value').textContent,'18.4');
+  assert.equal(f.elements.get('power-value').textContent,'18.4');
+  assert.equal(chartSVG(f,'humidity-chart'),humidity);
+  assert.equal(axisLabels(f,'room-chart')[0],'63.0');
+  assert.equal(axisLabels(f,'room-chart')[4],'67.0');
+  assert.equal(f.elements.get('water-low-alert').textContent,'LOW ALERT < 57.2 °F');
+  assert.equal(f.elements.get('water-high-alert').textContent,'HIGH ALERT > 68.9 °F');
+  assert.equal(f.storage.get('axocare.temperatureUnit'),'f');
+  assert.equal(f.requests.length,requestCount);
+  assert.equal((curve(f,'room-chart').d.match(/M/g)||[]).length,2);
+});
+
+test('manual temperature limits convert both ways while humidity limits stay unchanged',async()=>{
+  const f=fixture();await flush();
+  f.elements.get('water-min').value='0';f.elements.get('water-max').value='100';
+  f.elements.get('room-min').value='-40';f.elements.get('room-max').value='';
+  f.elements.get('humidity-min').value='20';f.elements.get('humidity-max').value='80';
+  changePreference(f,'temperature-unit','f');
+  assert.equal(f.elements.get('water-min').value,'32');
+  assert.equal(f.elements.get('water-max').value,'212');
+  assert.equal(f.elements.get('room-min').value,'-40');
+  assert.equal(f.elements.get('room-max').value,'');
+  assert.equal(f.elements.get('humidity-min').value,'20');
+  assert.equal(f.elements.get('humidity-max').value,'80');
+  changePreference(f,'temperature-unit','c');
+  assert.equal(f.elements.get('water-min').value,'0');
+  assert.equal(f.elements.get('water-max').value,'100');
+  assert.equal(f.elements.get('water-low-alert').textContent,'LOW ALERT < 14 °C');
+  assert.equal(f.elements.get('room-value').textContent,'18.4');
+});
+
+test('unit changes preserve stale reading labels and survive history refreshes',async()=>{
+  const f=fixture();await flush();
+  changePreference(f,'temperature-unit','f');
+  f.timers[1]();await flush();
+  assert.equal(axisLabels(f,'room-chart')[0],'63.0');
+  f.setOffline();f.timers[0]();await flush();
+  changePreference(f,'temperature-unit','c');
+  assert.equal(f.elements.get('water-value').textContent,'18.4');
+  assert.match(f.elements.get('water-status').textContent,/Connection lost/);
+  assert.equal(f.elements.get('connection').textContent,'Connection unavailable');
+});
+
+test('unit conversion preserves null buckets and invalid axis errors',async()=>{
+  const f=fixture({historyPoints:[{time:new Date(Date.now()-60000),value:null}]});await flush();
+  f.elements.get('room-min').value='25';f.elements.get('room-max').value='20';
+  changePreference(f,'temperature-unit','f');
+  assert.equal(f.elements.get('room-min').value,'77');
+  assert.equal(f.elements.get('room-max').value,'68');
+  assert.equal(f.elements.get('room-min')['aria-invalid'],'true');
+  assert.match(f.elements.get('room-axis-error').textContent,/finite limits/);
+  assert.match(f.elements.get('chart').textContent,/measurements arrive/);
 });

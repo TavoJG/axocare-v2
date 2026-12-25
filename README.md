@@ -59,6 +59,14 @@ refreshes until the page is reloaded. Missing observations remain visible as gap
 axis adjustments do not change sensor readings or alert thresholds. Time labels use
 the browser's local timezone.
 
+Display preferences offer **System** (the default), **Light**, and **Dark**
+appearance. System follows the operating system automatically. Select **°C** or
+**°F** to convert temperature readings, chart axes, and the displayed water alert
+limits. Existing manual axis limits convert with the selected unit. Humidity stays
+in percent, and stored measurements and alert evaluation remain in Celsius.
+Appearance and temperature units are saved locally in the browser when storage is
+available; blocked storage does not prevent using the controls.
+
 ## Development
 
 Use the Go version pinned in `go.mod`, a C compiler for SQLite, and Node 20+ for
