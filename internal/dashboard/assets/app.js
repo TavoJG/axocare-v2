@@ -31,27 +31,73 @@ async function current() {
   }
 }
 function svgElement(tag, attrs = {}) { const node = document.createElementNS('http://www.w3.org/2000/svg',tag); for(const [key,value] of Object.entries(attrs)) node.setAttribute(key, String(value)); return node; }
-async function history() {
-  const chart = el('chart'); chart.textContent = 'Loading history…';
+const histories = [
+  {id:'water', metric:'water_temperature_c', chart:'chart', caption:'history-caption', range:'range', guides:[14,20.5]},
+  {id:'room', metric:'room_temperature_c', chart:'room-chart', caption:'room-history-caption', range:'room-range', guides:[]},
+  {id:'humidity', metric:'room_humidity_percent', chart:'humidity-chart', caption:'humidity-history-caption', range:'humidity-range', guides:[]}
+];
+function drawHistory(config) {
+  const minInput = el(`${config.id}-min`), maxInput = el(`${config.id}-max`);
+  const minimum = minInput.value.trim() === '' ? null : Number(minInput.value);
+  const maximum = maxInput.value.trim() === '' ? null : Number(maxInput.value);
+  const invalid = minInput.validity?.badInput || maxInput.validity?.badInput || (minimum !== null && !Number.isFinite(minimum)) || (maximum !== null && !Number.isFinite(maximum)) || (minimum !== null && maximum !== null && minimum >= maximum);
+  for (const input of [minInput,maxInput]) input.setAttribute('aria-invalid', String(invalid));
+  el(`${config.id}-axis-error`).textContent = invalid ? 'Use finite limits with minimum below maximum.' : '';
+  if (invalid || !config.data) return;
+  const {data,start,end} = config.data, chart = el(config.chart);
+  const valid = data.points.filter(p => Number.isFinite(p.value) && Number.isFinite(new Date(p.time).getTime()));
+  if (!valid.length) { chart.textContent = 'History will appear as measurements arrive.'; el(config.caption).textContent = 'No valid observations in this range'; return; }
+  let dataLow = Infinity, dataHigh = -Infinity;
+  for (const point of valid) { dataLow = Math.min(dataLow,point.value); dataHigh = Math.max(dataHigh,point.value); }
+  const padding = Math.max((dataHigh-dataLow)*.1,.5);
+  const low = minimum ?? (maximum === null ? Math.floor(dataLow-padding) : Math.min(Math.floor(dataLow-padding),maximum-padding));
+  const high = maximum ?? Math.max(Math.ceil(dataHigh+padding),low+padding);
+  if (!Number.isFinite(high-low) || high-low <= 0) {
+    el(`${config.id}-axis-error`).textContent = 'Choose a smaller axis range.';
+    return;
+  }
+  const width = 620, height = 205, left = 56, right = width-8, top = 12, bottom = height-24;
+  const x = t => left + (new Date(t)-start)/(end-start)*(right-left), y = v => top + (high-v)/(high-low)*(bottom-top);
+  const svg = svgElement('svg', {viewBox:`0 0 ${width} ${height}`, preserveAspectRatio:'none', role:'presentation'});
+  const defs = svgElement('defs'), clip = svgElement('clipPath',{id:`${config.id}-plot`});
+  clip.append(svgElement('rect',{x:left,y:top,width:right-left,height:bottom-top}));defs.append(clip);svg.append(defs);
+  for(let i=0;i<5;i++) {
+    const v = low+(high-low)*i/4;
+    svg.append(svgElement('line',{x1:left,x2:right,y1:y(v),y2:y(v),stroke:'#e7ece5'}));
+    const text=svgElement('text',{x:left-9,y:y(v)+3,'text-anchor':'end'});text.textContent=v.toFixed(1);svg.append(text);
+  }
+  const clipped = {'clip-path':`url(#${config.id}-plot)`};
+  for(const v of config.guides) if(v >= low && v <= high) svg.append(svgElement('line',{x1:left,x2:right,y1:y(v),y2:y(v),stroke:'#b9c9b6','stroke-dasharray':'4 5',...clipped}));
+  let d = '', continuing = false, last = null;
+  const step = {raw:20000,'1m':120000,'15m':1800000,'1h':7200000,'1d':172800000}[data.resolution];
+  for(const p of data.points) {
+    const stamp = new Date(p.time).getTime();
+    if(!Number.isFinite(p.value) || !Number.isFinite(stamp)){continuing=false;continue;}
+    if(last !== null && stamp-last>step) continuing=false;
+    d += `${continuing?'L':'M'}${x(p.time).toFixed(2)},${y(p.value).toFixed(2)} `;continuing=true;last=stamp;
+  }
+  svg.append(svgElement('path',{d,fill:'none',stroke:'#49866a','stroke-width':2.2,'vector-effect':'non-scaling-stroke',...clipped}));
+  // Dots keep isolated observations visible without connecting missing buckets.
+  for(const p of valid) svg.append(svgElement('circle',{cx:x(p.time),cy:y(p.value),r:2,fill:'#49866a',...clipped}));
+  for(const [date,align] of [[start,'start'],[end,'end']]) {
+    const label=svgElement('text',{x:align==='start'?left:right,y:height-3,'text-anchor':align});
+    label.textContent=date.toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});svg.append(label);
+  }
+  chart.replaceChildren(svg);el(config.caption).textContent = `${valid.length} observed points · ${data.resolution} resolution · gaps preserved`;
+}
+async function history(config) {
+  const request = config.request = (config.request || 0)+1;
+  if (!config.data) el(config.chart).textContent = 'Loading history…';
   try {
-    const end = new Date(), start = new Date(end.getTime() - Number(el('range').value)*3600000);
-    const q = new URLSearchParams({metric:'water_temperature_c',from:start.toISOString(),to:end.toISOString(),resolution:'auto'});
+    const end = new Date(), start = new Date(end.getTime() - Number(el(config.range).value)*3600000);
+    const q = new URLSearchParams({metric:config.metric,from:start.toISOString(),to:end.toISOString(),resolution:'auto'});
     const data = await json(`/api/v1/history?${q}`);
-    const valid = data.points.filter(p => p.value !== null);
-    if (!valid.length) { chart.textContent = 'History will appear as measurements arrive.'; el('history-caption').textContent = 'No valid observations in this range'; return; }
-    const width = 620, height = 205, left = 40, top = 12, bottom = 24;
-    const values = valid.map(p => p.value); const low = Math.floor(Math.min(...values,14)-.5), high = Math.ceil(Math.max(...values,20.5)+.5);
-    const x = t => left + (new Date(t)-start)/(end-start)*(width-left-8), y = v => top + (high-v)/(high-low)*(height-top-bottom);
-    const svg = svgElement('svg', {viewBox:`0 0 ${width} ${height}`, preserveAspectRatio:'none', role:'presentation'});
-    for(let i=0;i<5;i++) { const v = low+(high-low)*i/4; svg.append(svgElement('line',{x1:left,x2:width,y1:y(v),y2:y(v),stroke:'#e7ece5'})); const text=svgElement('text',{x:left-9,y:y(v)+3,'text-anchor':'end'}); text.textContent=v.toFixed(1); svg.append(text); }
-    for(const v of [14,20.5]) svg.append(svgElement('line',{x1:left,x2:width,y1:y(v),y2:y(v),stroke:'#b9c9b6','stroke-dasharray':'4 5'}));
-    let d = '', continuing = false, last = null;
-    const step = {raw:20000,'1m':120000,'15m':1800000,'1h':7200000,'1d':172800000}[data.resolution];
-    for(const p of data.points) { if(p.value === null){continuing=false;continue;} const stamp=new Date(p.time).getTime(); if(last !== null && stamp-last>step) continuing=false; d += `${continuing?'L':'M'}${x(p.time).toFixed(2)},${y(p.value).toFixed(2)} `;continuing=true;last=stamp; }
-    svg.append(svgElement('path',{d,fill:'none',stroke:'#49866a','stroke-width':2.2,'vector-effect':'non-scaling-stroke'}));
-    for(const [date,align] of [[start,'start'],[end,'end']]){const label=svgElement('text',{x:align==='start'?left:width,y:height-3,'text-anchor':align});label.textContent=date.toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});svg.append(label);}
-    chart.replaceChildren(svg); el('history-caption').textContent = `${valid.length} observed points · ${data.resolution} resolution · gaps preserved`;
-  } catch (_) { chart.textContent = 'History is temporarily unavailable.'; el('history-caption').textContent = 'Select a range to retry'; }
+    if (config.request !== request) return;
+    config.data = {data,start,end};drawHistory(config);
+  } catch (_) {
+    if (config.request !== request) return;
+    config.data = null;el(config.chart).textContent = 'History is temporarily unavailable.';el(config.caption).textContent = 'Select a range to retry';
+  }
 }
 async function incidents() {
   try {
@@ -118,7 +164,14 @@ el('watch').addEventListener('click', async () => {
 });
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&session)void stopCamera('Video stopped while this tab was hidden.');});
 window.addEventListener('pagehide',()=>{if(session)fetch('/api/v1/camera/session',{method:'DELETE',credentials:'same-origin',keepalive:true}).catch(()=>{});});
-el('range').addEventListener('change',history);
-void current();void history();void incidents();
+for (const config of histories) {
+  el(config.range).addEventListener('change',()=>void history(config));
+  for (const bound of ['min','max']) el(`${config.id}-${bound}`).addEventListener('input',()=>drawHistory(config));
+  el(`${config.id}-auto`).addEventListener('click',()=>{
+    el(`${config.id}-min`).value='';el(`${config.id}-max`).value='';drawHistory(config);
+  });
+  void history(config);
+}
+void current();void incidents();
 setInterval(()=>{void current();void incidents();},10000);
-setInterval(()=>{if(!document.hidden)void history();},60000);
+setInterval(()=>{if(!document.hidden)for(const config of histories)void history(config);},60000);

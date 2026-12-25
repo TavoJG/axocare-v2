@@ -49,6 +49,16 @@ The spec-driven REST contract is [OpenAPI YAML](api/openapi.yaml). Define or upd
 that contract before implementing endpoints. Legacy remote ingestion/camera upload
 operations remain marked deferred/deprecated; the local server does not serve them.
 
+## Dashboard history
+
+The dashboard shows separate water temperature, room temperature, and room humidity
+charts. Each chart has its own time range (X axis) and optional minimum and maximum
+for its vertical axis. Leave a limit blank to calculate it from the observations,
+or select **Auto scale** to clear both limits. Limits remain in effect during
+refreshes until the page is reloaded. Missing observations remain visible as gaps;
+axis adjustments do not change sensor readings or alert thresholds. Time labels use
+the browser's local timezone.
+
 ## Development
 
 Use the Go version pinned in `go.mod`, a C compiler for SQLite, and Node 20+ for
