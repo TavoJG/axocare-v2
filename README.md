@@ -49,6 +49,24 @@ The spec-driven REST contract is [OpenAPI YAML](api/openapi.yaml). Define or upd
 that contract before implementing endpoints. Legacy remote ingestion/camera upload
 operations remain marked deferred/deprecated; the local server does not serve them.
 
+## Dashboard history
+
+The dashboard shows separate water temperature, room temperature, and room humidity
+charts. Each chart has its own time range (X axis) and optional minimum and maximum
+for its vertical axis. Leave a limit blank to calculate it from the observations,
+or select **Auto scale** to clear both limits. Limits remain in effect during
+refreshes until the page is reloaded. Missing observations remain visible as gaps;
+axis adjustments do not change sensor readings or alert thresholds. Time labels use
+the browser's local timezone.
+
+Display preferences offer **System** (the default), **Light**, and **Dark**
+appearance. System follows the operating system automatically. Select **°C** or
+**°F** to convert temperature readings, chart axes, and the displayed water alert
+limits. Existing manual axis limits convert with the selected unit. Humidity stays
+in percent, and stored measurements and alert evaluation remain in Celsius.
+Appearance and temperature units are saved locally in the browser when storage is
+available; blocked storage does not prevent using the controls.
+
 ## Development
 
 Use the Go version pinned in `go.mod`, a C compiler for SQLite, and Node 20+ for
